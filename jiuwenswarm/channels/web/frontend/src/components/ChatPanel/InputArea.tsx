@@ -2668,8 +2668,13 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     [activeSessionId, planActive, pushAttachmentAlert, t],
   );
 
+  const submissionBlocked =
+    isLoadingHistory || workspaceSendBlocked || composerDisabled ||
+    isListening || isTranscribing || modelGroupSendBlocked;
+
   const handleSubmit = useCallback(() => {
-    if (workspaceSendBlocked || composerDisabled || isListening || isTranscribing || modelGroupSendBlocked) return;
+    // Enter reaches this handler even when the send button is disabled.
+    if (submissionBlocked) return;
 
     // 用富文本（含 chip 标记）作为发送内容，气泡可交织渲染技能
     const richContent = extractRichContent();
@@ -2827,11 +2832,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     readyMediaItems,
     hasUploadingAttachments,
     hasAttachmentErrors,
-    composerDisabled,
-    workspaceSendBlocked,
-    isListening,
-    isTranscribing,
-    modelGroupSendBlocked,
+    submissionBlocked,
     isInterruptible,
     onSubmit,
     onForkSession,
@@ -2861,12 +2862,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const hasReadyMedia = readyMediaItems.length > 0;
   const canSubmit =
     showStop ||
-    (!workspaceSendBlocked && !composerDisabled &&
-      !isListening &&
-      !isTranscribing &&
-      !modelGroupSendBlocked &&
+    (!submissionBlocked &&
       (hasTextDraft || hasReadyMedia || selectedSkills.length > 0) &&
-      !isLoadingHistory &&
       !isImageInterruptBlocked &&
       !hasUploadingAttachments &&
       !hasAttachmentErrors);

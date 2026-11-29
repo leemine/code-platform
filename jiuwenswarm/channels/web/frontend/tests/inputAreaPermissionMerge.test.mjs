@@ -434,6 +434,35 @@ const pressKey = async (key) =>
   act(async () => {
     byId('chat-panel-input').dispatchEvent(new dom.window.KeyboardEvent('keydown', { key, bubbles: true }));
   });
+
+for (const [inputMethod, submit] of [
+  ['Enter', () => pressKey('Enter')],
+  ['Send button', () => click(byId('chat-panel-input-send'))],
+]) {
+  test(`${inputMethod} preserves the draft until session history is ready`, async () => {
+    await mount({}, async ({ props, render, sessionId }) => {
+      const submitted = [];
+      props.onSubmit = (content) => submitted.push(content);
+      await render();
+      await act(async () => useChatStore.getState().setLoadingHistory(sessionId, true));
+      const draft = 'Please write the acceptance file.';
+      await typeInput(draft);
+      assert.equal(byId('chat-panel-input-send').disabled, true);
+
+      await submit();
+      assert.deepEqual(submitted, []);
+      assert.equal(byId('chat-panel-input').textContent, draft);
+      assert.equal(useChatStore.getState().getRuntime(sessionId).inputValue, draft);
+
+      await act(async () => useChatStore.getState().setLoadingHistory(sessionId, false));
+      assert.equal(byId('chat-panel-input-send').disabled, false);
+      await submit();
+      assert.deepEqual(submitted, [draft]);
+      assert.equal(byId('chat-panel-input').textContent, '');
+    });
+  });
+}
+
 const suggestionIds = () =>
   Array.from(
     document.querySelectorAll('[data-testid="chat-panel-composer-suggestion-item"]'),
