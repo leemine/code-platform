@@ -2,6 +2,13 @@ import { DatabaseSync } from 'node:sqlite'
 import { latestAssignment, type Decision, type OutboundMessage, type Repositories, type Thread,
   type Ticket, type Trigger, type TriggerDisposition } from './vendor/superagent/src/core/index.ts'
 
+export interface WorkerBinding {
+  session_id: string
+  project_dir: string
+  owner: string
+  project?: string
+}
+
 interface Operation {
   id: string
   kind: 'route' | 'start' | 'deliver' | 'assist' | 'stop'
@@ -11,6 +18,7 @@ interface Operation {
   assignmentId?: string
   inputIds?: string[]
   report?: { state: string, summary: string, at: string, groupReply?: { messageId: string, sender: string } }
+  reportSource?: { projectId: string, owner: string, sessionId: string, topicId: string }
   state: 'queued' | 'claimed' | 'uncertain' | 'done'
 }
 
@@ -30,6 +38,16 @@ export class Store implements Repositories {
         value TEXT NOT NULL,
         UNIQUE(kind, key)
       );
+      CREATE UNIQUE INDEX IF NOT EXISTS workbench_room_message_seq
+        ON record(json_extract(value, '$.roomId'), json_extract(value, '$.seq'))
+        WHERE kind='workbench-room-message';
+      CREATE INDEX IF NOT EXISTS workbench_receipt_source
+        ON record(json_extract(value, '$.reportSource.projectId'), json_extract(value, '$.reportSource.owner'), ordinal)
+        WHERE kind='operation' AND json_extract(value, '$.reportSource') IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS workbench_published_receipts
+        ON record(json_extract(value, '$.roomId'), ordinal) WHERE kind='workbench-room-receipt';
+      CREATE INDEX IF NOT EXISTS workbench_viewer_grants
+        ON record(json_extract(value, '$.roomId'), json_extract(value, '$.viewer')) WHERE kind='workbench-session-grant';
     `)
   }
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import shutil
 
 from filelock import FileLock
@@ -48,6 +49,11 @@ class SuperAgentPlugin(ApplicationPluginExtension):
             for member in members
         ):
             raise ValueError("superagent.members must list authenticated project participants")
+        rooms = self.settings.get("worker_receipt_rooms", [])
+        if not isinstance(rooms, list) or not all(
+            isinstance(room, str) and re.fullmatch(r"[a-f0-9]{32}", room) for room in rooms
+        ) or len(rooms) != len(set(rooms)):
+            raise ValueError("superagent.worker_receipt_rooms must list unique room IDs")
         dispatch_mode = self.settings.get("team_dispatch_mode")
         if dispatch_mode not in (None, "autonomous", "scheduled"):
             raise ValueError("superagent.team_dispatch_mode must be autonomous or scheduled")

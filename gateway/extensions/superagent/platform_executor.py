@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 import contextlib
+import secrets
 from pathlib import Path
 from uuid import uuid4
 
@@ -27,6 +28,7 @@ class PlatformExecutor:
         self.model_selection = dict(model_selection)
         self.execution_provider = execution_provider
         self.team_provider = team_provider
+        self._history_cursor_key = secrets.token_bytes(32)
 
     def _mode(self, execution):
         team = (execution or {}).get("mode") == "team"
@@ -102,6 +104,16 @@ class PlatformExecutor:
         if meta.get("work_mode") != "code":
             raise PlatformExecutionError("CODE_MODE_UNCONFIRMED")
         return session, directory
+
+    async def worker_history(self, viewer, owner, session_id, *, grant_id, cursor=None, limit=50):
+        from gateway.extensions.superagent.observed_history import ObservedHistoryError, worker_page
+        try:
+            return await worker_page(self.client, self._history_cursor_key, viewer, owner, self.project_id,
+                                     session_id, grant_id, cursor, limit)
+        except ObservedHistoryError as error:
+            raise PlatformExecutionError(str(error)) from error
+        except (OSError, RuntimeError, ValueError) as error:
+            raise PlatformExecutionError("OBSERVED_HISTORY_UNAVAILABLE") from error
 
     async def team_snapshot(self, user_id, session_id):
         return await self._request(ReqMethod.TEAM_SNAPSHOT, f"superagent-team-{uuid4().hex}", user_id,

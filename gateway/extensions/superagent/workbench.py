@@ -6,13 +6,15 @@ from copy import deepcopy
 from functools import cached_property
 import json
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
+from urllib.parse import unquote
 from uuid import UUID
 
 from gateway.extensions.superagent.platform_executor import PlatformExecutionError
 
 from fastapi import HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from gateway.extensions.sdk.application_plugin import HTTPRouteContribution
 
@@ -62,6 +64,18 @@ class ProjectRoomMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: UUID
     text: str = Field(min_length=1, max_length=12000)
+    mentions: list[Annotated[str, Field(min_length=1, max_length=160)]] = Field(default_factory=list, max_length=41)
+
+
+class ProjectRoomHistory(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    after: int = Field(default=0, ge=0, le=2**53 - 1)
+    limit: int = Field(default=100, ge=1, le=100)
+
+
+class ProjectRoomRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    seq: int = Field(strict=True, ge=0, le=2**53 - 1)
 
 
 class ProjectRoomDecision(BaseModel):
@@ -79,6 +93,32 @@ class ProjectRoomAcceptance(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ticketId: str = Field(min_length=1, max_length=160)
     version: str = Field(min_length=1, max_length=160)
+
+
+class ReceiptSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ticketId: str = Field(min_length=1, max_length=160)
+    operationId: str = Field(min_length=1, max_length=160)
+
+
+class ReceiptAccess(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    memberId: str = Field(min_length=1, max_length=160)
+    granted: bool = Field(strict=True)
+    commandId: UUID
+    expectedVersion: str = Field(min_length=1, max_length=160)
+
+
+class ReceiptListPage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    before: int | None = Field(default=None, ge=1, le=2**53 - 1)
+
+
+class ReceiptHistoryPage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cursor: str | None = Field(default=None, min_length=1, max_length=4096)
+    limit: int = Field(default=50, ge=1, le=50)
+    grantVersion: str | None = Field(default=None, min_length=1, max_length=160)
 
 
 class GroupInvitation(BaseModel):
@@ -210,12 +250,18 @@ class WorkbenchAPI:
         }}}
 
     def routes(self):
+        projects = "/api/superagent/v1/workbench/projects/{room_id}"
         return (
             HTTPRouteContribution("/workbench/room", self.room),
             HTTPRouteContribution("/workbench/messages", self.message, ("POST",)),
             HTTPRouteContribution("/workbench/decisions", self.ruling, ("POST",)),
             HTTPRouteContribution("/api/superagent/v1/workbench/projects", self.project_rooms, ("GET", "POST")),
             HTTPRouteContribution("/api/superagent/v1/workbench/projects/{room_id}", self.project_room),
+            HTTPRouteContribution("/api/superagent/v1/workbench/projects/{room_id}/history", self.project_room_history),
+            HTTPRouteContribution(projects + "/receipts", self._receipt_route(self.receipts), ("GET", "POST")),
+            HTTPRouteContribution(projects + "/receipt-candidates", self._receipt_route(self.receipt_candidates)),
+            HTTPRouteContribution(projects + "/receipts/{receipt_id}/access", self._receipt_route(self.receipt_access), ("POST",)),
+            HTTPRouteContribution(projects + "/receipts/{receipt_id}/history", self._receipt_route(self.receipt_history)),
             HTTPRouteContribution("/api/superagent/v1/workbench/projects/{room_id}/{action}", self.project_room_action, ("POST",)),
             HTTPRouteContribution("/api/superagent/v1/workbench/topics/{topic_id}/group", self.group, ("GET", "POST")),
             HTTPRouteContribution("/api/superagent/v1/workbench/topics/{topic_id}/team", self.team),
@@ -369,8 +415,9 @@ class WorkbenchAPI:
         try:
             return await coroutine
         except PlatformExecutionError as error:
-            status = {"NOT_FOUND": 404, "BAD_REQUEST": 400, "CONFLICT": 409,
-                      "ALREADY_EXISTS": 409, "GROUP_RESTART_REQUIRED": 409}.get(str(error), 502)
+            status = {"NOT_FOUND": 404, "FORBIDDEN": 403, "BAD_REQUEST": 400, "CONFLICT": 409,
+                      "ALREADY_EXISTS": 409, "GROUP_RESTART_REQUIRED": 409,
+                      "OBSERVED_CURSOR_EXPIRED": 409, "OBSERVED_HISTORY_UNAVAILABLE": 503}.get(str(error), 502)
             raise HTTPException(status, detail=str(error)) from None
         except TimeoutError:
             raise HTTPException(504, detail="PLATFORM_TIMEOUT") from None
@@ -404,8 +451,15 @@ class WorkbenchAPI:
             raise HTTPException(400, detail="EXPERT_NOT_CONFIGURED")
         return await self._platform(executor.add_group_member(owner, session, str(data.id), member))
 
-    async def project_rooms(self, request: Request):
+    async def _room_actor(self, request: Request):
         owner = await self.tickets._owner(request)
+        expected = request.headers.get("x-workbench-actor")
+        if expected is not None and unquote(expected) != owner:
+            raise HTTPException(403, detail="ACCOUNT_CHANGED")
+        return owner
+
+    async def project_rooms(self, request: Request):
+        owner = await self._room_actor(request)
         if request.method == "GET":
             return await self.tickets._call("workbench_rooms", owner)
         data = await self.tickets._body(request, ProjectRoomInput)
@@ -413,17 +467,107 @@ class WorkbenchAPI:
                                         project=self.tickets.plugin.settings["project_id"], title=data.title.strip())
 
     async def project_room(self, request: Request):
-        owner = await self.tickets._owner(request)
-        return await self.tickets._call("workbench_room", owner, room_id=request.path_params["room_id"])
+        owner = await self._room_actor(request)
+        include_messages = request.query_params.get("includeMessages", "true")
+        if include_messages not in {"true", "false"}:
+            raise HTTPException(400, detail="BAD_REQUEST")
+        return await self.tickets._call("workbench_room", owner, room_id=request.path_params["room_id"],
+                                        include_messages=include_messages == "true")
+
+    async def project_room_history(self, request: Request):
+        owner = await self._room_actor(request)
+        try:
+            page = ProjectRoomHistory.model_validate(dict(request.query_params))
+        except ValidationError:
+            raise HTTPException(400, detail="BAD_REQUEST") from None
+        return await self.tickets._call("workbench_room_history", owner, room_id=request.path_params["room_id"],
+                                        after=page.after, limit=page.limit)
+
+    def _receipts_enabled(self, room_id):
+        return room_id in self.tickets.plugin.settings.get("worker_receipt_rooms", ())
+
+    def _receipt_route(self, handler):
+        async def endpoint(request: Request):
+            headers = {"Cache-Control": "private, no-store"}
+            try:
+                actor = await self._room_actor(request)
+                room_id = request.path_params["room_id"]
+                if not self._receipts_enabled(room_id):
+                    if handler != self.receipts or request.method != "GET":
+                        raise HTTPException(404, detail="NOT_FOUND")
+                    await self.tickets._call("workbench_room", actor, room_id=room_id, include_messages=False)
+                    result = {"enabled": False, "canPublish": False, "receipts": [], "nextCursor": None}
+                else:
+                    result = await handler(request, actor, room_id)
+            except HTTPException as error:
+                error.headers = {**(error.headers or {}), **headers}
+                raise
+            return JSONResponse(result, headers=headers)
+        return endpoint
+
+    @staticmethod
+    def _receipt_query(request, schema):
+        try:
+            return schema.model_validate(dict(request.query_params))
+        except ValidationError:
+            raise HTTPException(400, detail="BAD_REQUEST") from None
+
+    async def receipts(self, request, actor, room_id):
+        if request.method == "POST":
+            data = await self.tickets._body(request, ReceiptSelection)
+            return await self.tickets._call("workbench_room_publish", actor, room_id=room_id,
+                                            ticket_id=data.ticketId, operation_id=data.operationId)
+        page = self._receipt_query(request, ReceiptListPage)
+        result = await self.tickets._call("workbench_room_receipts", actor, room_id=room_id,
+                                          **page.model_dump(exclude_none=True))
+        return {**result, "enabled": True}
+
+    async def receipt_candidates(self, request, actor, room_id):
+        page = self._receipt_query(request, ReceiptListPage)
+        return await self.tickets._call("workbench_room_receipt_candidates", actor, room_id=room_id,
+                                        **page.model_dump(exclude_none=True))
+
+    async def receipt_access(self, request, actor, room_id):
+        data = await self.tickets._body(request, ReceiptAccess)
+        return await self.tickets._call("workbench_room_access", actor, room_id=room_id,
+                                        receipt_id=request.path_params["receipt_id"], viewer_id=data.memberId,
+                                        enabled=data.granted, command_id=str(data.commandId),
+                                        expected_version=data.expectedVersion)
+
+    async def receipt_history(self, request, viewer, room_id):
+        page = self._receipt_query(request, ReceiptHistoryPage)
+        locator = {"room_id": room_id, "receipt_id": request.path_params["receipt_id"]}
+        expected = {"expected_version": page.grantVersion} if page.grantVersion is not None else {}
+        binding = await self.tickets._call("workbench_room_resolve", viewer, **locator, **expected)
+        settings = self.tickets.plugin.settings
+        if binding["projectId"] != settings["project_id"] or binding["owner"] not in settings["members"]:
+            raise HTTPException(403, detail="FORBIDDEN")
+        result = await self._platform(self.tickets.plugin.executor.worker_history(
+            viewer, binding["owner"], binding["sessionId"], grant_id=binding["authorizationVersion"],
+            cursor=page.cursor, limit=page.limit,
+        ))
+        if await self._room_actor(request) != viewer or not self._receipts_enabled(room_id):
+            raise HTTPException(403, detail="FORBIDDEN")
+        verified = await self.tickets._call("workbench_room_resolve", viewer, **locator,
+                                            expected_version=binding["authorizationVersion"])
+        current_settings = self.tickets.plugin.settings
+        if (binding != verified or verified["projectId"] != current_settings["project_id"]
+                or verified["owner"] not in current_settings["members"]):
+            raise HTTPException(403, detail="FORBIDDEN")
+        return {"records": result["records"], "nextCursor": result["nextCursor"], "hasMore": result["hasMore"],
+                "grantVersion": verified["authorizationVersion"]}
 
     async def project_room_action(self, request: Request):
-        owner = await self.tickets._owner(request)
+        owner = await self._room_actor(request)
         room_id = request.path_params["room_id"]
         action = request.path_params["action"]
         if action == "message":
             data = await self.tickets._body(request, ProjectRoomMessage)
             return await self.tickets._call("workbench_room_message", owner, room_id=room_id,
-                                            operation_id=str(data.id), text=data.text)
+                                            operation_id=str(data.id), text=data.text, mentions=data.mentions)
+        if action == "read":
+            data = await self.tickets._body(request, ProjectRoomRead)
+            return await self.tickets._call("workbench_room_read", owner, room_id=room_id, seq=data.seq)
         if action == "members":
             data = await self.tickets._body(request, ProjectRoomMember)
             return await self.tickets._call("workbench_room_members", owner, room_id=room_id,

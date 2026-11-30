@@ -95,6 +95,7 @@ interface ToolPanelProps {
   setSingleAgentPanelSelectedArtifactId: (artifactId: string) => void;
   setSingleAgentPanelSelectedSubagentId: (subagentId: string | null) => void;
   shouldFullscreen?: boolean;
+  headerAction?: ReactNode;
   onCloseFloating?: () => void;
 }
 
@@ -148,6 +149,7 @@ export function ToolPanel({
   setSingleAgentPanelSelectedArtifactId,
   setSingleAgentPanelSelectedSubagentId,
   shouldFullscreen = false,
+  headerAction,
   onCloseFloating,
 }: ToolPanelProps) {
   const { t } = useTranslation();
@@ -494,6 +496,7 @@ export function ToolPanel({
       <div data-testid={testId} className="bg-panel h-full overflow-hidden flex-1 flex flex-col min-w-[512px]">
         <div className="h-full bg-panel flex flex-col overflow-hidden">
           <ExpandedPanel
+            headerAction={headerAction}
             activeTab={isTeam ? teamAreaActiveTab : singleAgentPanelActiveTab}
             onTabChange={
               isTeam

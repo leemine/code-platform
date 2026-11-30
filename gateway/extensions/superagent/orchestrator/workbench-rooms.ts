@@ -2,17 +2,22 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { key, latestAssignment } from './vendor/superagent/src/core/index.ts'
 import { Store } from './sqlite.ts'
+import { RoomTimeline } from './room-timeline.ts'
+import { RoomReceipts } from './room-receipts.ts'
 
 const Id = z.string().min(1).max(160)
 const Body = z.string().trim().min(1).max(12000)
+const Seq = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
+const PageSize = z.number().int().min(1).max(100)
+const Mentions = z.array(Id).max(41)
 const RoomMember = z.object({ id: Id, role: z.enum(['member', 'decider']) }).strict()
 const Draft = z.object({ title: Id, text: Body, execution: z.unknown(), evidence: z.unknown().optional() }).strict()
-type Room = {
+export type Room = {
   id: string
   owner: string
   title: string
   project: string
-  members: z.infer<typeof RoomMember>[]
+  members: (z.infer<typeof RoomMember> & { joined?: string })[]
   decision?: { choice: string, by: string, at: string }
   tickets?: { topicId: string, ticketId: string, title: string, dependencies: string[] }[]
   accepted?: Record<string, { by: string, at: string, version: string, summary: string }>
@@ -22,27 +27,46 @@ type Room = {
 export type Failure = (code: string) => never
 
 export class WorkbenchRooms {
-  constructor(private readonly store: Store, private readonly reject: Failure) {}
+  private readonly timeline: RoomTimeline
+  private readonly reports: RoomReceipts
+
+  constructor(private readonly store: Store, private readonly reject: Failure) {
+    this.timeline = new RoomTimeline(store)
+    this.reports = new RoomReceipts(store, reject)
+  }
 
   private allows(room: Room, actor: string) {
     return room.owner === actor || room.members.some(member => member.id === actor)
   }
 
-  private owned(id: unknown, actor: string, privilege: 'owner' | 'decide' | 'member' = 'member'): Room {
+  private canDecide(room: Room, actor: string) {
+    return room.owner === actor || room.members.some(member => member.id === actor && member.role === 'decider')
+  }
+
+  private owned(id: unknown, project: string, actor: string, privilege: 'owner' | 'decide' | 'member' = 'member'): Room {
     const room = this.store.get<Room>('workbench-room', Id.parse(id))
-    if (!room || !this.allows(room, actor)) return this.reject('NOT_FOUND')
+    if (!room || room.project !== project || !this.allows(room, actor)) return this.reject('NOT_FOUND')
     if (privilege !== 'member' && room.owner !== actor
-      && !(privilege === 'decide' && room.members.some(member => member.id === actor && member.role === 'decider'))) {
+      && !(privilege === 'decide' && this.canDecide(room, actor))) {
       return this.reject('FORBIDDEN')
     }
     return room
   }
 
-  private message(room: Room, actor: string, operation: unknown, text: string) {
-    const id = key('room-message', room.id, actor, Id.parse(operation))
-    const prior = this.store.get<{ text: string }>('workbench-room-message', id)
-    if (prior && prior.text !== text) return this.reject('CONFLICT')
-    if (!prior) this.store.put('workbench-room-message', id, { id, roomId: room.id, actor, text, at: new Date().toISOString() })
+  private message(room: Room, actor: string, params: Record<string, unknown>, accounts: string[]) {
+    const id = key('room-message', room.id, actor, Id.parse(params.operation_id))
+    const text = Body.parse(params.text)
+    const mentions = [...new Set(Mentions.default([]).parse(params.mentions))].sort()
+    const latest = this.timeline.latest(room.id)
+    const prior = this.timeline.find(id)
+    if (prior) {
+      if (prior.text !== text || JSON.stringify(prior.mentions) !== JSON.stringify(mentions)) return this.reject('CONFLICT')
+      return { accepted: true, id, seq: prior.seq }
+    }
+    if (mentions.some(target => !accounts.includes(target) || !this.allows(room, target))) return this.reject('BAD_REQUEST')
+    const seq = latest + 1
+    this.timeline.append({ id, roomId: room.id, seq, actor, text, at: new Date().toISOString(), mentions })
+    return { accepted: true, id, seq }
   }
 
   canDispatch(ticketId: string) {
@@ -63,53 +87,86 @@ export class WorkbenchRooms {
 
   dispatch(method: string, params: Record<string, unknown>, actor: string, accounts: string[],
            openTicket: (args: Record<string, unknown>) => { ticket?: { id: string } }) {
+    // The Gateway supplies its configured project to this private coordinator after authenticating the actor.
+    const project = Id.parse(params.project_scope)
     if (method === 'workbench_rooms') {
-      return this.store.list<Room>('workbench-room').filter(room => this.allows(room, actor))
-        .map(({ id, owner, title }) => ({ id, owner, title }))
+      return this.store.list<Room>('workbench-room').filter(room => room.project === project && this.allows(room, actor))
+        .map(({ id, owner, title }) => ({ id, owner, title, ...this.timeline.status(id, actor) }))
     }
     if (method === 'workbench_room_archives') {
       const requested = Id.optional().parse(params.room_id)
-      const rooms = requested ? [this.owned(requested, actor)] : this.store.list<Room>('workbench-room')
-      return rooms.filter(room => room.archived && this.allows(room, actor))
+      const rooms = requested ? [this.owned(requested, project, actor)] : this.store.list<Room>('workbench-room')
+      return rooms.filter(room => room.archived && room.project === project && this.allows(room, actor))
         .map(room => ({ id: room.id, title: room.title, owner: room.owner, archived: room.archived,
           sections: room.tickets!.map(item => ({ title: item.title, sourceVersion: room.accepted![item.ticketId]!.version,
             ticketId: item.ticketId, body: room.accepted![item.ticketId]!.summary })) }))
     }
     if (method === 'workbench_room_create') {
-      const id = key('room', actor, Id.parse(params.operation_id))
+      const operation = Id.parse(params.operation_id)
       const title = Id.parse(params.title)
-      const project = Id.parse(params.project)
-      const existing = this.store.get<Room>('workbench-room', id)
+      if (params.project !== undefined && params.project !== project) return this.reject('BAD_REQUEST')
+      const legacy = this.store.get<Room>('workbench-room', key('room', actor, operation))
+      const id = legacy?.project === project ? legacy.id : key('room', project, actor, operation)
+      const existing = legacy?.id === id ? legacy : this.store.get<Room>('workbench-room', id)
       if (existing) {
-        if (existing.title !== title || existing.project !== project) return this.reject('CONFLICT')
+        if (existing.title !== title || existing.project !== project || existing.owner !== actor) return this.reject('CONFLICT')
         return existing
       }
       const room: Room = { id, owner: actor, title, project, members: [] }
       this.store.put('workbench-room', id, room)
       return room
     }
-    const privilege = method === 'workbench_room_members' || method === 'workbench_room_split' ? 'owner'
+    const privilege = ['workbench_room_members', 'workbench_room_split', 'workbench_room_receipt_candidates',
+      'workbench_room_publish', 'workbench_room_access'].includes(method) ? 'owner'
       : method === 'workbench_room_accept' || method === 'workbench_room_decide' ? 'decide' : 'member'
-    const room = this.owned(params.room_id, actor, privilege)
+    const room = this.owned(params.room_id, project, actor, privilege)
+    if (method === 'workbench_room_receipt_candidates') return this.reports.candidates(room, params)
+    if (method === 'workbench_room_receipts') return this.reports.receipts(room, actor, params)
+    if (method === 'workbench_room_publish') return this.reports.publish(room, actor, params)
+    if (method === 'workbench_room_access') return this.reports.changeAccess(room, actor, params, accounts)
+    if (method === 'workbench_room_resolve') return this.reports.resolve(room, actor, params)
+    if (method === 'workbench_room_history') {
+      return this.timeline.history(room.id, actor, Seq.default(0).parse(params.after), PageSize.default(100).parse(params.limit))
+    }
+    if (method === 'workbench_room_read') {
+      const seq = Seq.parse(params.seq)
+      if (seq > this.timeline.latest(room.id)) return this.reject('BAD_REQUEST')
+      const readSeq = this.timeline.readSeq(room.id, actor)
+      if (seq <= readSeq) return { readSeq }
+      this.timeline.markRead(room.id, actor, seq)
+      return { readSeq: seq }
+    }
     if (method === 'workbench_room') {
-      const messages = this.store.list<{ roomId: string }>('workbench-room-message')
-        .filter(message => message.roomId === room.id).slice(-100)
+      const canReview = this.canDecide(room, actor)
       const tickets = (room.tickets ?? []).map(item => {
-        const ticket = this.store.tickets.get(item.ticketId)
+        const ticket = canReview ? this.store.tickets.get(item.ticketId) : undefined
         const report = ticket && latestAssignment(ticket)?.report
-        return { ...item, report, accepted: room.accepted?.[item.ticketId], eligible: this.canDispatch(item.ticketId) }
+        const accepted = room.accepted?.[item.ticketId]
+        const visibleReport = actor === room.owner || (!accepted && report?.state === 'ready') ? report : undefined
+        return { ...item, report: visibleReport, accepted, eligible: this.canDispatch(item.ticketId) }
       })
-      return { ...room, actor, messages, tickets }
+      const view = { ...room, actor, tickets }
+      return z.boolean().default(true).parse(params.include_messages)
+        ? { ...view, messages: this.timeline.tail(room.id, view) } : view
     }
     if (method === 'workbench_room_members') {
       const member = RoomMember.partial({ role: true }).parse(params.member)
-      if (member.id === room.owner || !accounts.includes(member.id)) return this.reject('BAD_REQUEST')
       const remaining = room.members.filter(item => item.id !== member.id)
+      const wasMember = remaining.length !== room.members.length
+      if (member.id === room.owner || (!accounts.includes(member.id) && (member.role || !wasMember))) {
+        return this.reject('BAD_REQUEST')
+      }
       if (member.role && remaining.length >= 40) return this.reject('BAD_REQUEST')
-      room.members = member.role ? [...remaining, { id: member.id, role: member.role }] : remaining
+      if (member.role && !wasMember) {
+        this.timeline.markRead(room.id, member.id, this.timeline.latest(room.id))
+      } else if (!member.role) {
+        this.timeline.forgetRead(room.id, member.id)
+        this.reports.forgetMember(room, member.id)
+      }
+      const joined = wasMember ? room.members.find(item => item.id === member.id)?.joined : randomUUID()
+      room.members = member.role ? [...remaining, { id: member.id, role: member.role, joined }] : remaining
     } else if (method === 'workbench_room_message') {
-      this.message(room, actor, params.operation_id, Body.parse(params.text))
-      return { accepted: true }
+      return this.message(room, actor, params, accounts)
     } else if (method === 'workbench_room_decide') {
       const choice = z.enum(['partial_notice', 'final_notice_only']).parse(params.choice)
       if (room.decision && room.decision.choice !== choice) return this.reject('CONFLICT')

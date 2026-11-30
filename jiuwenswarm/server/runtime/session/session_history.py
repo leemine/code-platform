@@ -10,6 +10,7 @@ import math
 import os
 import queue
 import re
+from stat import S_ISREG
 import tempfile
 import threading
 import time
@@ -948,6 +949,7 @@ def read_history_cursor_page(
     is_restorable: Callable[[dict[str, Any]], bool],
     subagent_id: str | None = None,
     read_block_bytes: int = _HISTORY_CURSOR_READ_BLOCK_BYTES,
+    observer_positions: bool = False,
 ) -> dict[str, Any]:
     """Read one newest-to-oldest JSONL batch from a fixed file snapshot.
 
@@ -976,10 +978,12 @@ def read_history_cursor_page(
         if cursor_payload is None:
             WRITE_QUEUE.join()
         with FILE_LOCK:
-            path = _ensure_cursor_jsonl_path(
-                normalized_session_id,
-                subagent_id=normalized_subagent_id,
-            )
+            if observer_positions:
+                path = get_read_history_path(normalized_session_id, subagent_id=normalized_subagent_id)
+                if path.is_symlink() or path.parent.is_symlink() or path.suffix.lower() != ".jsonl":
+                    raise HistorySnapshotChanged("observed history source changed")
+            else:
+                path = _ensure_cursor_jsonl_path(normalized_session_id, subagent_id=normalized_subagent_id)
             if not path.exists():
                 return {
                     "messages": [],
@@ -1023,7 +1027,16 @@ def read_history_cursor_page(
             next_position = start_position
             has_more = False
             bytes_read = [0]
-            with path.open("rb") as fh:
+            if observer_positions:
+                flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+                stream = os.fdopen(os.open(path, flags), "rb")
+            else:
+                stream = path.open("rb")
+            with stream as fh:
+                if observer_positions:
+                    actual = os.fstat(fh.fileno())
+                    if not S_ISREG(actual.st_mode) or (actual.st_dev, actual.st_ino) != (device, inode):
+                        raise HistorySnapshotChanged("observed source changed")
                 for raw_line, line_start, line_end in _iter_reverse_jsonl_lines(
                     fh,
                     start_position=start_position,
@@ -1037,6 +1050,8 @@ def read_history_cursor_page(
                     try:
                         item = json.loads(line.decode("utf-8"))
                     except Exception as exc:  # noqa: BLE001
+                        if observer_positions:
+                            raise HistorySnapshotChanged("observed history record unreadable") from exc
                         logger.warning(
                             "读取 history.jsonl 游标记录失败，已跳过: session_id=%s error=%s",
                             normalized_session_id,
@@ -1058,6 +1073,12 @@ def read_history_cursor_page(
                     ):
                         item = dict(item)
                         item["content"] = collapse_file_content_blocks(content)
+                    if observer_positions:
+                        item["_observer_seq"] = line_start + 1
+                        item["_observer_cursor"] = _encode_history_cursor({
+                            "v": _HISTORY_CURSOR_VERSION, "stream": stream_key, "dev": device, "ino": inode,
+                            "end": snapshot_end, "pos": line_end,
+                        })
                     records.append(item)
 
             next_cursor = None

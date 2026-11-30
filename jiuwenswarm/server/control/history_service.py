@@ -228,6 +228,10 @@ def load_history_query(params: dict[str, Any]) -> dict[str, Any] | None:
 
 
 async def handle_history_request(request: AgentRequest) -> AgentResponse:
+    from gateway.common.security.history_observer import CHANNEL
+    if request.channel_id == CHANNEL:
+        from jiuwenswarm.server.control.worker_history import handle
+        return await handle(request)
     params = request.params if isinstance(request.params, dict) else {}
     try:
         data = load_history_query(params)

@@ -919,3 +919,39 @@ async def test_codex_runtime_catalog_and_start_use_the_account_worker_without_a_
     await methods["cloud.runtime.create"](ws, "legacy-create", {**fields, "model_id": "selected-model"}, None)
     pool.register_device.assert_called_once_with(account, "Codex device", "b" * 32, "selected-model")
     assert prewarm.await_args_list[-2].kwargs["params"]["model_id"] == "selected-model"
+
+
+@pytest.mark.asyncio
+async def test_worker_observer_routes_only_to_existing_bound_container(config, monkeypatch):
+    from gateway.common.security.history_observer import CHANNEL, HistoryRead, active_read
+    from jiuwenswarm.common.schema.agent import AgentResponse
+
+    infra = Infrastructure()
+    accounts, app = service(config, infra)
+    owner = await registered(app, "owner-user")
+    viewer = await registered(app, "viewer-user")
+    read = HistoryRead("read-1", viewer["user_id"], owner["user_id"], "project", "worker", None, 2)
+    token = accounts.login("viewer-user", "long-test-password")["token"]
+    try:
+        await app.ensure(owner)
+        await app.instances.authenticate_http(path="/ws", headers={"Cookie": "jiuwenswarm_organization=" + token}, channel="web")
+        before = infra.create_calls
+
+        async def receive(self, envelope, *, timeout=None):
+            assert envelope.channel == CHANNEL and envelope.user_id == owner["user_id"]
+            assert active_read.get() == read
+            signed = await self.transport["sign"](envelope.to_dict())
+            claims = ServiceAuthenticator(app.store.by_user(owner["user_id"])["auth_file"]).verify_wire(signed)
+            assert claims["actor_id"] == viewer["user_id"]
+            return AgentResponse(request_id=read.request_id, channel_id=CHANNEL, ok=True, payload={"received": True})
+
+        monkeypatch.setattr(Ws, "send_request", receive)
+        response = await app.instances.send_worker_history(read)
+        assert response.ok and response.payload == {"received": True} and active_read.get() is None
+        assert infra.create_calls == before
+        accounts.logout(token)
+        with pytest.raises((PermissionError, AccountError)):
+            await app.instances.send_worker_history(read)
+        assert infra.create_calls == before
+    finally:
+        await app.instances.disconnect()

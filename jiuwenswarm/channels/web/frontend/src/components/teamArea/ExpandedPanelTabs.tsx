@@ -80,6 +80,7 @@ export function ExpandedPanelTabs({
   onCollapse,
   onToggleFullscreen,
   isFullscreen,
+  headerAction,
   testIdPrefix = 'tool-panel',
   tabListLabel,
 }: {
@@ -90,6 +91,7 @@ export function ExpandedPanelTabs({
   onCollapse?: () => void;
   onToggleFullscreen?: () => void;
   isFullscreen?: boolean;
+  headerAction?: ReactNode;
   testIdPrefix?: string;
   tabListLabel?: string;
 }) {
@@ -152,6 +154,7 @@ export function ExpandedPanelTabs({
       </div>
 
       <div className="flex items-center gap-2">
+        {headerAction}
         {onToggleFullscreen && (
           <button
             onClick={onToggleFullscreen}

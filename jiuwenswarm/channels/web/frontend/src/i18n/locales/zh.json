@@ -1720,6 +1720,13 @@
     }
   },
   "chat": {
+    "workbenchRooms": {
+      "disconnected": "当前无法连接协作室。",
+      "title": "协作室",
+      "loading": "正在加载协作室…",
+      "empty": "暂无可进入的协作室",
+      "unavailable": "未能加载协作室，请重新打开重试。"
+    },
     "permissionSaveFailed": "未能确认权限更新结果，请核对生效状态后继续。",
     "recordingInProgress": "正在录音，点击停止后转写。",
     "duplexControls": {

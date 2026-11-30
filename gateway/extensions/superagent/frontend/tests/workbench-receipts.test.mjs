@@ -1,0 +1,250 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+
+const web = new URL('../../../../../jiuwenswarm/channels/web/frontend/package.json', import.meta.url);
+const { JSDOM, VirtualConsole } = createRequire(web)('jsdom');
+const html = await readFile(new URL('../dist/workbench.html', import.meta.url), 'utf8');
+const origin = 'http://workbench.test';
+const base = '/api/superagent/v1/workbench/projects';
+const alpha = base + '/alpha';
+
+function fixture() {
+  const candidates = [{ operationId: 'work-main', ticketId: 'ticket-1', title: '主执行回执', kind: 'primary', summary: '主执行摘要', at: '测试时间' },
+    { operationId: 'work-assist', ticketId: 'ticket-1', title: '协助回执', kind: 'assist', summary: '协助的公开摘要', at: '测试时间' }];
+  const receipts = new Map();
+  const requests = [];
+  let grantVersion = 'lease-1';
+  let granted = false;
+  const posted = new Set();
+  const settings = { available: true, historyCount: 5, signedOut: false, failGrantOnce: false, candidates,
+    historyGate: undefined };
+
+  function receiptView(item, actor) {
+    return { ...item, id: 'receipt-' + item.operationId, canView: actor === 'alice' || (item.kind === 'assist' && granted),
+      ...(actor === 'alice' ? { grantedMembers: item.kind === 'assist' && granted ? ['bob'] : [], accessVersions: { bob: grantVersion } } : {}) };
+  }
+
+  return { requests, settings, receipts,
+    publish(kind) {
+      const item = candidates.find(candidate => candidate.kind === kind);
+      receipts.set('receipt-' + item.operationId, item);
+    },
+    grant(enabled) {
+      granted = enabled;
+      grantVersion += '*';
+    },
+    async fetch(actor, path, options) {
+      const url = new URL(path, origin);
+      const payload = options.body && JSON.parse(options.body);
+      const request = { actor, route: url.pathname, query: Object.fromEntries(url.searchParams), payload };
+      requests.push(request);
+      if (settings.signedOut) return Response.json({ detail: 'AUTHENTICATION_REQUIRED' }, { status: 401 });
+      if (url.pathname === '/workbench/room') return Response.json(url.searchParams.get('view') === 'catalog'
+        ? { assets: [], experts: [], useCases: [] } : []);
+      if (url.pathname === base) return Response.json([{ id: 'alpha', title: '回执测试室' }, { id: 'beta', title: '未灰度房间' }]);
+      if (url.pathname === alpha || url.pathname === base + '/beta') {
+        return Response.json({ id: url.pathname.split('/').at(-1), title: '回执测试室', owner: 'alice', actor,
+          members: [{ id: 'bob', role: 'member' }], tickets: [] });
+      }
+      assert.equal(options.headers['x-workbench-actor'], actor);
+      if (url.pathname === alpha + '/history' || url.pathname === base + '/beta/history') return Response.json(
+        { messages: [], readSeq: 0, latestSeq: 0, hasMore: false, unreadCount: 0, unreadMentions: 0 });
+      if (url.pathname === base + '/beta/receipts' || !settings.available) return Response.json({ enabled: false, receipts: [] });
+      if (url.pathname === alpha + '/receipt-candidates') {
+        assert.equal(actor, 'alice');
+        return Response.json({ candidates: settings.candidates.filter(item => !receipts.has('receipt-' + item.operationId)), nextCursor: null });
+      }
+      if (url.pathname === alpha + '/receipts') {
+        if (payload) {
+          assert.equal(actor, 'alice');
+          const item = candidates.find(candidate => candidate.operationId === payload.operationId && candidate.ticketId === payload.ticketId);
+          assert.ok(item);
+          receipts.set('receipt-' + item.operationId, item);
+          return Response.json({ receipt: receiptView(item, actor) });
+        }
+        return Response.json({ enabled: true, canPublish: actor === 'alice', nextCursor: null,
+          receipts: Array.from(receipts.values(), item => receiptView(item, actor)) });
+      }
+      const [, id, action] = url.pathname.slice((alpha + '/receipts/').length - 1).split('/');
+      const record = receipts.get(id);
+      if (!record) return Response.json({ detail: 'NOT_FOUND' }, { status: 404 });
+      if (action === 'access') {
+        assert.equal(actor, 'alice');
+        assert.equal(payload.memberId, 'bob');
+        if (settings.failGrantOnce) {
+          settings.failGrantOnce = false;
+          throw new TypeError('simulated lost request');
+        }
+        if (!posted.has(payload.commandId)) {
+          assert.equal(payload.expectedVersion, grantVersion);
+          posted.add(payload.commandId);
+          this.grant(payload.granted);
+        }
+        return Response.json({ receipt: receiptView(record, actor) });
+      }
+      if (action === 'history') {
+        await settings.historyGate;
+        if (!receiptView(record, actor).canView || (request.query.grantVersion && request.query.grantVersion !== grantVersion)) {
+          return Response.json({ detail: 'GRANT_CHANGED' }, { status: 403 });
+        }
+        const before = request.query.cursor ? Number(request.query.cursor.split('-').at(-1)) : settings.historyCount + 1;
+        const start = Math.max(1, before - 2);
+        const records = Array.from({ length: before - start }, (_, index) => ({
+          seq: start + index, kind: 'assistant', text: `${record.operationId} 记录 ${start + index}`,
+        }));
+        return Response.json({ records, nextCursor: start > 1 ? `page-${start}` : null, hasMore: start > 1, grantVersion });
+      }
+      assert.fail('unexpected request ' + url.pathname);
+    },
+  };
+}
+
+function openWorkbench(t, protocol, actor, room = 'alpha') {
+  const errors = [];
+  const scheduled = new Map();
+  let timerId = 0;
+  let refresh;
+  const virtualConsole = new VirtualConsole();
+  virtualConsole.on('jsdomError', error => errors.push(error));
+  const dom = new JSDOM(html, { url: origin + '/workbench/?room=' + room,
+    runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole,
+    beforeParse(window) {
+      const setTimeout = window.setTimeout.bind(window);
+      const clearTimeout = window.clearTimeout.bind(window);
+      window.fetch = (path, options) => protocol.fetch(actor, path, options);
+      window.setInterval = (callback, delay) => {
+        if (delay === 2000) refresh = callback;
+        return 0;
+      };
+      window.setTimeout = (callback, delay, ...args) => {
+        if (delay !== 2000) return setTimeout(callback, delay, ...args);
+        scheduled.set(--timerId, callback);
+        return timerId;
+      };
+      window.clearTimeout = id => id < 0 ? scheduled.delete(id) : clearTimeout(id);
+    },
+  });
+  t.after(() => { dom.window.close(); assert.deepEqual(errors, []); });
+  return { get: selector => dom.window.document.querySelector(selector), refresh: () => refresh(),
+    event(type) { dom.window.dispatchEvent(new dom.window.Event(type)); },
+    scheduled, poll() {
+      const [id, callback] = Array.from(scheduled)[0];
+      scheduled.delete(id);
+      callback();
+    },
+    change(selector, value) {
+      const input = dom.window.document.querySelector(selector);
+      input.value = value;
+      input.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    },
+  };
+}
+
+async function waitFor(condition) {
+  for (let index = 0; index < 120; index++) {
+    if (condition()) return;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.ok(condition(), 'expected Workbench state did not appear');
+}
+
+test('owner publishes the selected receipt and fences individual grant/revoke operations', async t => {
+  const protocol = fixture();
+  const blocked = openWorkbench(t, protocol, 'alice', 'beta');
+  await waitFor(() => blocked.get('#composerInput')?.dataset.workbenchActor === 'alice');
+  assert.equal(blocked.get('[data-testid="workbench-room-receipts"]'), null);
+
+  const owner = openWorkbench(t, protocol, 'alice');
+  await waitFor(() => owner.get('[data-testid="workbench-room-receipts"]'));
+  owner.get('[data-testid="workbench-room-receipts"]').click();
+  owner.change('#workbench-publish-receipt', 'work-assist');
+  owner.get('[data-receipt-action="publish"]').click();
+  await waitFor(() => owner.get('[data-receipt-action="access"]')?.disabled === false);
+  assert.deepEqual(protocol.requests.find(request => request.route === alpha + '/receipts' && request.payload).payload,
+    { ticketId: 'ticket-1', operationId: 'work-assist' });
+  assert.ok(owner.get('[data-receipt-action="view"][data-receipt-id="receipt-work-assist"]'));
+  const access = '[data-receipt-action="access"][data-member-id="bob"]';
+  protocol.settings.failGrantOnce = true;
+  owner.get(access).click();
+  await waitFor(() => owner.get('[role="status"]')?.textContent.includes('回执操作未确认'));
+  owner.get(access).click();
+  await waitFor(() => owner.get(access)?.dataset.granted === 'false' && owner.get(access)?.disabled === false);
+  const grants = protocol.requests.filter(request => request.route.endsWith('/access'));
+  assert.deepEqual(grants[0].payload, grants[1].payload);
+  assert.equal(grants[0].payload.expectedVersion, 'lease-1');
+  owner.get(access).click();
+  await waitFor(() => owner.get(access)?.dataset.granted === 'true' && owner.get(access)?.disabled === false);
+  const revoke = protocol.requests.find(request => request.route.endsWith('/access') && request.payload.granted === false).payload;
+  assert.equal(revoke.expectedVersion, 'lease-1*');
+  assert.notEqual(revoke.commandId, grants[0].payload.commandId);
+});
+
+test('member viewer opens the granted Worker, catches up across pages, and clears on revoke', async t => {
+  const protocol = fixture();
+  protocol.publish('primary');
+  protocol.publish('assist');
+  protocol.grant(true);
+  const member = openWorkbench(t, protocol, 'bob');
+  await waitFor(() => member.get('[data-testid="workbench-room-receipts"]'));
+  member.get('[data-testid="workbench-room-receipts"]').click();
+  assert.equal(member.get('[data-receipt-action="view"][data-receipt-id="receipt-work-main"]'), null);
+  assert.equal(member.get('[data-receipt-action="access"]'), null);
+  member.get('[data-receipt-action="view"][data-receipt-id="receipt-work-assist"]').click();
+  await waitFor(() => member.get('dialog')?.textContent.includes('work-assist 记录 5'));
+  assert.equal(member.get('dialog textarea, dialog input'), null);
+  member.get('[data-receipt-action="more"]').click();
+  await waitFor(() => member.get('dialog')?.textContent.includes('work-assist 记录 2'));
+  protocol.settings.historyCount = 10;
+  member.poll();
+  await waitFor(() => member.get('dialog')?.textContent.includes('work-assist 记录 10'));
+  const rendered = Array.from(member.get('dialog').querySelectorAll('article p'), item => Number(item.textContent.split(' ').at(-1)));
+  assert.deepEqual(rendered, [2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  const history = protocol.requests.filter(request => request.route.endsWith('/receipt-work-assist/history'));
+  assert.equal(history[0].query.grantVersion, undefined);
+  assert.ok(history.slice(1).every(request => request.query.grantVersion === 'lease-1*'));
+  assert.ok(history.some(request => request.query.cursor === 'page-7'));
+  protocol.grant(false);
+  member.poll();
+  await waitFor(() => member.get('dialog')?.textContent.includes('查看权限已失效'));
+  assert.doesNotMatch(member.get('dialog').textContent, /work-assist 记录/);
+  assert.equal(member.scheduled.size, 0);
+});
+
+test('offline, room switch and sign-out discard Worker history and stop polling', async t => {
+  const protocol = fixture();
+  protocol.publish('assist');
+  protocol.grant(true);
+  const member = openWorkbench(t, protocol, 'bob');
+  const open = async (openDialog = true) => {
+    if (openDialog) {
+      await waitFor(() => member.get('[data-testid="workbench-room-receipts"]'));
+      member.get('[data-testid="workbench-room-receipts"]').click();
+    }
+    member.get('[data-receipt-action="view"]').click();
+    await waitFor(() => member.get('dialog')?.textContent.includes('work-assist 记录 5'));
+  };
+  await open();
+  member.event('offline');
+  assert.doesNotMatch(member.get('dialog').textContent, /work-assist 记录/);
+  assert.equal(member.scheduled.size, 0);
+
+  await open(false);
+  const { promise, resolve } = Promise.withResolvers();
+  protocol.settings.historyGate = promise;
+  member.poll();
+  member.change('#workbench-project-room', 'beta');
+  assert.equal(member.get('dialog'), null);
+  resolve();
+  await waitFor(() => member.get('#composerInput')?.dataset.workbenchRoom === 'beta');
+  assert.equal(member.get('dialog'), null);
+  assert.equal(member.scheduled.size, 0);
+
+  member.change('#workbench-project-room', 'alpha');
+  await open();
+  protocol.settings.signedOut = true;
+  member.poll();
+  await waitFor(() => member.get('dialog') === null && member.get('#composerInput').disabled);
+  assert.equal(member.scheduled.size, 0);
+});

@@ -44,3 +44,19 @@ Workbench binds new Ticket sessions to the registered Code project in `superagen
 For formal Team reviews, enable `modes.team.jiuwen_team.enable_task_verification` on the pilot instance and set `superagent.team_dispatch_mode: scheduled` for new Workbench Team tickets. The dispatch mode is recorded at intake.
 
 For targeted public-group work, Workbench correlates the expert's native `group_send_message` invocation with the persistent public-group message and the original mention. Its Ticket records the public reply and native message ID.
+
+### Shared Workbench room chat
+
+Open the rooms menu in a native single-agent or Team session and select a room to open the same Workbench conversation. The menu lists the rooms available to the signed-in project participant. Visiting a room, posting and mentioning another account do not dispatch work. Both clients use the Gateway coordinator's existing room and message records in its configured project. Each account has its own read position and unread mention count. An added member can read earlier messages. New unread counts start at admission. Removing the member revokes room access.
+
+The room owner and designated decision makers can review deliveries. Other members can read accepted versions. A room link grants no access to the underlying Worker transcript.
+
+### Opening a published Worker receipt
+
+Set `superagent.worker_receipt_rooms` to the exact Workbench room IDs invited to the pilot. The default is an empty list. Copy the room ID from its Workbench URL. Apply the Gateway configuration through the deployment's usual reload or restart. The Worker instance and Gateway both need the observer-capable build.
+
+In an enabled room, its owner chooses a completed Worker operation under **群回执**, publishes its receipt and grants read access to named room members. Choose the operation carefully when a ticket has a primary and an assisting Worker. A grant covers the selected Worker's conversation, including earlier and later visible turns in that session. Both the Workbench and native room entry open the same read-only view. Leaving the room or revoking the grant ends subsequent access, including through previously issued page cursors. Content already delivered to a viewer cannot be recalled.
+
+The observer reads the owner's existing Code session in place. The group database keeps the published summary, its source binding and the grant. If the source instance or authenticated history reader is unavailable, the view reports that failure. Older receipts with unverified provenance and native group acknowledgements without an identified Worker stay summary-only.
+
+On a directly attached shared host, configure the existing `JIUWENSWARM_APPLICATION_WORKER_KEY_FILE` for both Gateway and AgentServer. Limit access to those services. Cloud instances use their existing per-instance service authentication.

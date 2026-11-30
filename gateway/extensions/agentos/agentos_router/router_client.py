@@ -1925,6 +1925,34 @@ class AgentOSRouterClient(AgentServerClient):
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
 
+    async def send_worker_history(self, read):
+        """Read a single bound history from an existing, account-authenticated instance."""
+        from gateway.auth.account_authenticator import current_account
+        from gateway.common.security.history_observer import CHANNEL, active_read
+        from jiuwenswarm.common.e2a.gateway_normalize import e2a_from_agent_fields
+
+        principal = current_account()
+        policy = self._instance_lifecycle
+        if policy is None or principal is None or principal.user_id != read.viewer:
+            raise PermissionError("authenticated observer unavailable")
+        identity = await principal.check()
+        if identity["authority"] != policy.store.authority:
+            raise PermissionError("observer authority differs")
+        owner = {"authority": identity["authority"], "user_id": read.owner}
+        row = await asyncio.to_thread(policy.store.by_user, read.owner)
+        if row["state"] != "ALLOCATED" or not row["instance_id"]:
+            raise PermissionError("observed instance unavailable")
+        envelope = e2a_from_agent_fields(request_id=read.request_id, req_method="history.get", channel_id=CHANNEL,
+                                         session_id=read.session, user_id=read.owner, params=read.params(), is_stream=False)
+        token = active_read.set(read)
+        try:
+            response = await self.send_existing_request(envelope, expected_instance_id=row["instance_id"], timeout=20)
+            await principal.check()
+            with policy.store.guard_binding(owner, row):
+                return response
+        finally:
+            active_read.reset(token)
+
     async def send_existing_request(self, envelope, *, expected_instance_id, timeout=None):
         """Use the original transport without creating or reclaiming an instance."""
         if not expected_instance_id:
