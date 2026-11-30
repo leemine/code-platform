@@ -26,3 +26,19 @@ Workbench 使用实例配置中的 `superagent.project_id` 指向已登记的 Co
 Team 的正式复审沿用 WorkSwarm 原生调度。试点实例开启 `modes.team.jiuwen_team.enable_task_verification: true` 后，设置 `superagent.team_dispatch_mode: scheduled` 可让新派发的 Native Team 工单使用 scheduled 调度。调度模式随新工单记录，已有工单沿用自己的会话配置。
 
 在原生群点名专家时，Workbench 按本轮专家的 `group_send_message` 调用和原生群历史校验回复。工单保存公开正文和原生消息 ID。阅览「Team 原生回执」可核对群历史。
+
+### 协作室共享群聊
+
+在原生单 Agent 或 Team 会话中打开「协作室」，即可选择当前账号可读的群，进入同一份 Workbench 聊天。进入群、发言和点名真人均不会派工。Gateway 在当前配置项目内复用原有成员和消息记录，按账号保存已读位置，分别显示未读消息和点名数。房主直接添加成员后，该成员可回看群历史，未读从本次加入时计算。移出成员后群访问权限随即失效。
+
+负责人和指定裁定人可查看相应的待验收交付，普通成员可看已验收版本。群链接本身不授予 Worker 执行记录的查看权。
+
+### 从群回执查看 Worker 会话
+
+`superagent.worker_receipt_rooms` 默认为空列表。灰度时从协作室 URL 取得群 ID，仅把试点群的完整 ID 写入配置，通过部署原有的配置加载或重启流程生效。Gateway 与 Worker 实例须使用支持只读查看的版本。
+
+在试点群的「群回执」中，群主选择已完成的 Worker 操作，发布回执，再为指定群成员授予只读权限。同一工单可以有主 Worker 和协助 Worker。授权以所选 Worker 会话为单位，涵盖其已有和后续可共享轮次。成员可由 Workbench 或原生群入口打开同一查看页。撤销授权或移出群后，后续读取和已有分页链接失效。用户已经读到、截屏或另行保存的内容无法收回。
+
+会话历史保存在所属账号原有 Code 容器中。群库保存回执摘要、来源关联与授权。原实例或读取服务不可用时，页面提示读取失败。已有回执缺少可核验来源、原生群消息只有投递确认时，继续显示摘要。
+
+共享宿主直连时，为 Gateway 和 AgentServer 配置原有的 `JIUWENSWARM_APPLICATION_WORKER_KEY_FILE`，仅这两个服务可读。账号云容器沿用原有的实例级服务认证。

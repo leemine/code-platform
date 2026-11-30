@@ -2664,6 +2664,13 @@ class AgentWebSocketServer:
         """Dispatch an already-parsed request. Used by Front after CONTROL_READY."""
         from gateway.common.security.service_auth import bind_service_request
         bind_service_request(request)
+        from gateway.common.security.history_observer import CHANNEL
+        if request.channel_id == CHANNEL:
+            from jiuwenswarm.server.control.worker_history import handle
+            response = await handle(request)
+            async with send_lock:
+                await send_wire_payload(ws, encode_agent_response_for_wire(response, response_id=request.request_id))
+            return
         if request.req_method == ReqMethod.CHAT_SEND:
             server_logger.info(
                 "[AgentServer] chat input received: request_id=%s session_id=%s channel_id=%s query=%s",

@@ -167,7 +167,7 @@ jobs:
           npm run test:chat-model-selection
           npm run test:execution-provider
           npm run test:workspace-store
-          node --test tests/webSocketStreamBoundary.test.mjs
+          node --test tests/webSocketStreamBoundary.test.mjs tests/workbenchRoomMenu.test.mjs
           npm run test:subagent-history
           npm run test:context-usage
           npm run test:settle-historical-tool-executions
@@ -184,6 +184,7 @@ jobs:
         run: |
           sh gateway/extensions/superagent/build.sh
           npm --prefix gateway/extensions/superagent/orchestrator test
+          node --test gateway/extensions/superagent/frontend/tests/*.test.mjs
       - name: Verify wheel web assets
         run: |
           uv build --wheel --out-dir "$RUNNER_TEMP/workspace-wheel" ../../../..

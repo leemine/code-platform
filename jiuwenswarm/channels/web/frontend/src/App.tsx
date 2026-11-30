@@ -187,6 +187,8 @@ import { generateUuidV4 } from './utils/uuid';
 import { ApplicationPluginOutlet } from './applicationPlugins/ApplicationPluginOutlet';
 import { enabledApplicationPlugins } from './applicationPlugins/manifest';
 import { useApplicationPlugins } from './applicationPlugins/useApplicationPlugins';
+import { WorkbenchRoomMenu } from './applicationPlugins/WorkbenchRoomMenu';
+import { workbenchNav, workbenchRoomEntry, workbenchRoomUrl } from './applicationPlugins/workbenchRooms';
 import { useApplicationConversationPresentation } from './applicationPlugins/managedConversation';
 import type { ApplicationPluginNavKey } from './applicationPlugins/types';
 import {
@@ -556,6 +558,7 @@ function AppContent({
   const [diagnosisUiRequested, setDiagnosisUiRequested] = useState(false);
 
   const [activeNav, setActiveNav] = useState<MainNavKey>('chat');
+  const [workbenchRoomId, setWorkbenchRoomId] = useState<string | null>(null);
   // peek 内点击“新建实验”时递增：跳转实验页后自动打开创建对话框；handleNavigate 统一归零防重挂载误触发
   const [rsiOpenCreateNonce, setRsiOpenCreateNonce] = useState(0);
   // Where the settings page should land when a recommendation link opened it.
@@ -1353,6 +1356,8 @@ function AppContent({
   const showRuntimeNav = activeNav === 'runtime' || Boolean(cloudRuntimes?.runtimes.length);
   const applicationPlugins = applicationPluginState.plugins;
   const visibleApplicationPlugins = enabledApplicationPlugins(applicationPlugins);
+  const roomEntry = isConnected && !applicationPluginState.error
+    ? workbenchRoomEntry(visibleApplicationPlugins, window.location.origin) : undefined;
   const applicationWorkMode = useApplicationConversationPresentation(sessionId)?.workMode;
   useEffect(() => {
     if (applicationWorkMode && routeSessionId === sessionId) {
@@ -4248,6 +4253,7 @@ function AppContent({
       // 创建对话框信号一次性消费：归零避免携带旧 nonce 重进实验页时误开对话框
       setRsiOpenCreateNonce(0);
       if (nav !== 'settings') setRequestedSettingsModuleId(null);
+      setWorkbenchRoomId(null);
       setActiveNav(nav);
       if (nav === 'chat') {
         if (isMobile) {
@@ -4615,6 +4621,13 @@ function AppContent({
 const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFound && !shouldFullscreen;
   const isNewSessionPromotion = Boolean(sessionId && sessionIdsCreatedInThisPageRef.current.has(sessionId));
   const composerFocusKey = showConversationNotFound ? null : `${sessionId}:${composerFocusNonce}`;
+  const workbenchRooms = roomEntry && mode !== 'auto_harness' ? (
+    <WorkbenchRoomMenu onSelect={roomId => {
+      if (handleNavigate(workbenchNav)) setWorkbenchRoomId(roomId);
+    }} />
+  ) : null;
+  const showRoomMenuInToolPanel = panelExpanded && trajectoryTaskPanelAvailable && !toolPanelHidden && !heartbeatPanelOpen;
+  const selectedWorkbenchRoom = activeNav === workbenchNav ? workbenchRoomId : null;
   const activeApplicationPlugin = visibleApplicationPlugins.find(
     (plugin) => plugin.nav_key === activeNav,
   );
@@ -4811,6 +4824,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                         shareExportDisabledReason={shareExportDisabledReason}
                         canExportShare={Boolean(!shareExportDisabledReason && sessionId && sessionId !== NEW_CONVERSATION_ID && (!isProcessing || isPaused))}
                         sessionTitle={sessionTitle}
+                        workbenchRooms={showRoomMenuInToolPanel ? null : workbenchRooms}
                         sessionProjectName={sessionProjectName}
                         sessionProject={sessionProject}
                         topicStarterProjectId={topicStarterProjectId}
@@ -4907,6 +4921,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                 {/* Tool Panel / Expanded Team Panel */}
                 {!toolPanelHidden && trajectoryTaskPanelAvailable && !showConversationNotFound && !heartbeatPanelOpen && (
                   <ToolPanel
+                    headerAction={showRoomMenuInToolPanel ? workbenchRooms : null}
                     sessionId={sessionId}
                     project={sessionProject}
                     isNewSessionPromotion={isNewSessionPromotion}
@@ -5065,9 +5080,17 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
             />
           </div>
         )}
-        {activeApplicationPlugin && (
+        {selectedWorkbenchRoom && !roomEntry ? (
+          <div className="app-section items-center justify-center text-text-muted" role="status" data-testid="app-workbench-room-unavailable">
+            {t('chat.workbenchRooms.disconnected')}
+          </div>
+        ) : activeApplicationPlugin && (
           <div className="app-section">
-            <ApplicationPluginOutlet contribution={activeApplicationPlugin} />
+            <ApplicationPluginOutlet contribution={
+              selectedWorkbenchRoom && roomEntry
+                ? { ...activeApplicationPlugin, entry_url: workbenchRoomUrl(roomEntry, selectedWorkbenchRoom) }
+                : activeApplicationPlugin
+            } />
           </div>
         )}
         {FEATURE_APP_UPDATER_UI && activeNav === 'updatepanel' && (

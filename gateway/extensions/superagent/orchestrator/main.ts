@@ -5,7 +5,7 @@ import { Engine, key, latestAssignment, ticketStage, type Ticket, type Trigger, 
   from './vendor/superagent/src/core/index.ts'
 import { SettingsSchema, settingsPolicy } from './vendor/superagent/src/policy.ts'
 import { WorkbenchRooms } from './workbench-rooms.ts'
-import { Store, type Operation } from './sqlite.ts'
+import { Store, type Operation, type WorkerBinding as Binding } from './sqlite.ts'
 
 const source = 'superagent-web'
 const Identifier = z.string().min(1).max(160)
@@ -30,7 +30,6 @@ type RequestRecord = { owner: string, triggerId: string, ticketId?: string, dige
   explicitFollow?: boolean, topicId?: string, citation?: unknown, execution?: Execution, mention?: string }
 type Topic = { owner: string, triggerId: string }
 const Evidence = z.object({ citation: z.unknown(), content: z.string().max(8000) }).strict()
-type Binding = { session_id: string, project_dir: string, owner: string }
 
 class Refusal extends Error {
   constructor(readonly code: string) { super(code) }
@@ -208,6 +207,45 @@ function receive(params: Args, follow: boolean) {
 
 function settle(operation: Operation, state: Operation['state'] = 'done') {
   store.put('operation', operation.id, { ...operation, state })
+}
+
+function reportSource(operation: Operation, ticket: Ticket): Operation['reportSource'] {
+  const assist = operation.kind === 'assist'
+  const binding = store.get<Binding>(assist ? 'assist_binding' : 'binding', assist ? operation.id : ticket.id)
+  if (!binding?.project || binding.owner !== ticket.mandate.actor.id
+    || store.get<string>('session_ticket', binding.session_id) !== ticket.id) return
+  const origin = store.get<RequestRecord>('request', ticket.origin.triggerId)
+  // Native group receipts attest to group creation or a GroupService message, not to the sender's Worker session.
+  if (!origin || (!assist && origin.execution?.group)) return
+  let topicId = origin.topicId
+  if (assist) {
+    const request = store.get<RequestRecord>('request', operation.triggerId!)
+    if (request?.owner !== binding.owner || !request?.explicitFollow || request.ticketId !== ticket.id) return
+    topicId = request.topicId
+  } else if (operation.kind === 'deliver') {
+    const requested = new Set(operation.inputIds)
+    const inputs = ticket.inputs.filter(input => input.kind === 'trigger' && requested.has(input.id))
+    if (!requested.size || requested.size !== inputs.length) return
+    const topics = new Set<string>()
+    for (const input of inputs) {
+      if (input.kind !== 'trigger') return
+      const request = store.get<RequestRecord>('request', input.triggerId)
+      if (!request || request.owner !== binding.owner) return
+      const target = request.topicId ?? (request.explicitFollow && request.ticketId === ticket.id ? origin.topicId : undefined)
+      if (!target) return
+      topics.add(target)
+    }
+    if (topics.size !== 1) return
+    topicId = [...topics][0]
+  }
+  if (!topicId) return
+  const topic = store.get<Topic>('topic', key('topic', binding.owner, topicId))
+  if (!topic || topic.owner !== binding.owner) return
+  const root = store.get<RequestRecord>('request', topic.triggerId)
+  if (!root || root.owner !== binding.owner || root.topicId !== topicId) return
+  const routed = root.ticketId ?? store.decisions.get(store.triggers.disposition(root.triggerId)?.decisionId ?? '')?.ticketId
+  if (routed !== ticket.id) return
+  return { projectId: binding.project, owner: binding.owner, sessionId: binding.session_id, topicId }
 }
 
 function activeTicket(operation: Operation) {
@@ -444,23 +482,33 @@ function dispatch(method: string, params: Args) {
     const existing = store.get<Binding>('binding', id)
     const sessionId = Identifier.parse(params.session_id)
     const projectDir = z.string().min(1).max(4096).parse(params.project_dir)
-    if (existing && (existing.session_id !== sessionId || existing.project_dir !== projectDir)) {
+    const project = Identifier.optional().parse(params.project_scope)
+    if (existing && (existing.session_id !== sessionId || existing.project_dir !== projectDir
+      || (existing.project && project && existing.project !== project))) {
       throw new Refusal('SESSION_CONFLICT')
     }
     const stored = store.tickets.get(id)!
     const previous = store.get<string>('session_ticket', sessionId)
-    if (previous && previous !== id) throw new Refusal('SESSION_CONFLICT')
+    if (previous && (previous !== id || !existing)) throw new Refusal('SESSION_CONFLICT')
     store.put('session_ticket', sessionId, id)
-    store.put('binding', id, { session_id: sessionId, project_dir: projectDir, owner: stored.mandate.actor.id })
+    if (!existing) store.put('binding', id, { session_id: sessionId, project_dir: projectDir, owner: stored.mandate.actor.id, project })
     if (ticket) engine.assignmentStarted(ticket.id, operation.assignmentId!)
     return Boolean(ticket)
   }
   if (method === 'bound' && operation.kind === 'assist') {
     const sessionId = Identifier.parse(params.session_id)
     const projectDir = z.string().min(1).max(4096).parse(params.project_dir)
+    const project = Identifier.optional().parse(params.project_scope)
+    const existing = store.get<Binding>('assist_binding', operation.id)
+    if (existing) {
+      if (existing.session_id !== sessionId || existing.project_dir !== projectDir
+        || (existing.project && project && existing.project !== project)
+        || store.get('session_ticket', sessionId) !== operation.ticketId) throw new Refusal('SESSION_CONFLICT')
+      return Boolean(ticket)
+    }
     if (store.get('session_ticket', sessionId)) throw new Refusal('SESSION_CONFLICT')
     store.put('session_ticket', sessionId, operation.ticketId!)
-    store.put('assist_binding', operation.id, { session_id: sessionId, project_dir: projectDir, owner: ticket?.mandate.actor.id })
+    store.put('assist_binding', operation.id, { session_id: sessionId, project_dir: projectDir, owner: ticket?.mandate.actor.id, project })
     return Boolean(ticket)
   }
   if (!ticket) { settle(operation); return null }
@@ -475,7 +523,7 @@ function dispatch(method: string, params: Args) {
   }
   if (operation.kind === 'assist' && method === 'report') {
     const report = Report.parse(params.report)
-    store.put('operation', operation.id, { ...operation, state: 'done',
+    store.put('operation', operation.id, { ...operation, state: 'done', reportSource: reportSource(operation, ticket),
       report: { state: report.state, summary: report.summary, at: new Date().toISOString() } })
     return null
   }
@@ -509,7 +557,7 @@ function dispatch(method: string, params: Args) {
     const updated = engine.report(ticket.id, next)
     if (!updated.ended && pending) queueDelivery(updated, assignmentId)
     const final = updated.assignments.find(assignment => assignment.id === assignmentId)?.report
-    store.put('operation', operation.id, { ...operation, state: 'done',
+    store.put('operation', operation.id, { ...operation, state: 'done', reportSource: reportSource(operation, ticket),
       report: final && { state: report.state, summary: report.summary, at: final.at, groupReply } })
     return null
   }

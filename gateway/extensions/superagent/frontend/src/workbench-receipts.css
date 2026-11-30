@@ -1,0 +1,24 @@
+.workbench-receipt-dialog {
+  width: min(660px, calc(100vw - 24px));
+  max-height: min(80vh, 720px);
+  margin: auto;
+  padding: 0;
+  color: var(--text-default);
+  background: #fff;
+  border: 1px solid var(--border-neutral-l1);
+  border-radius: 12px;
+  box-shadow: var(--shadow-md);
+}
+.workbench-receipt-dialog::backdrop { background: rgba(23, 23, 23, .24); }
+.workbench-receipt-dialog[open] { display: flex; flex-direction: column; }
+.workbench-receipt-body { font-size: 12px; }
+.workbench-receipt-body > :first-child { margin-top: 0; }
+.workbench-receipt-item, .workbench-receipt-publish { padding: 10px 0; border-bottom: 1px solid var(--border-neutral-l1); }
+.workbench-receipt-item > strong { font-weight: 600; }
+.workbench-receipt-item > small { margin-left: 6px; color: var(--text-tertiary); }
+.workbench-receipt-item p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 5px 0; }
+.workbench-receipt-item .btn { margin: 5px 0 0; }
+.workbench-receipt-publish, .workbench-receipt-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.workbench-receipt-publish select { max-width: 100%; }
+.workbench-receipt-grants { margin-top: 8px; }
+.workbench-receipt-grants > div { display: flex; align-items: baseline; gap: 6px; }

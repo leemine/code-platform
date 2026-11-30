@@ -149,6 +149,7 @@
 | `features/trajectory` | `team-trajectory` | 团队轨迹工作台(泳道视图) |
 | `components/AssetPublishDrawer` | `asset-publish` | 四类资源发布表单、预检、任务及 OAuth 恢复 |
 | `components/marketplace` | `marketplace` | 公共市场布局与目录缓存状态 |
+| `applicationPlugins` | `application-plugins` | 宿主应用插件入口、Workbench 协作室选择 |
 | `App.tsx` | `app` | 应用外壳;全局布局与 toast |
 | `features/shareImageExport.tsx` | `share-image-export` | 长图导出独立渲染页 |
 | `components/ui/Select` | `ui-select` | 通用下拉选择控件 |

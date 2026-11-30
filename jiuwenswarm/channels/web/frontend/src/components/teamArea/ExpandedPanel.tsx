@@ -14,6 +14,7 @@ export interface ExpandedPanelProps {
   onTabClose?: (tab: string) => void;
   onCollapse: () => void;
   shouldFullscreen?: boolean;
+  headerAction?: ReactNode;
   reviewPanel?: ReactNode;
   selectedArtifactId?: string;
   onArtifactSelect?: (artifactId: string) => void;
@@ -33,6 +34,7 @@ export function ExpandedPanel({
   onTabClose,
   onCollapse,
   shouldFullscreen,
+  headerAction,
   reviewPanel,
   selectedArtifactId,
   onArtifactSelect,
@@ -89,6 +91,7 @@ export function ExpandedPanel({
       className="flex h-full flex-col overflow-hidden bg-card"
     >
       <ExpandedPanelTabs
+        headerAction={headerAction}
         tabs={tabs}
         activeTab={resolvedTab}
         onTabChange={onTabChange}

@@ -125,6 +125,12 @@ class MethodRouter:
         request: AgentRequest,
         send_lock: Any,
     ) -> None:
+        from gateway.common.security.history_observer import CHANNEL
+        if request.channel_id == CHANNEL:
+            from jiuwenswarm.server.control.worker_history import handle
+            response = await handle(request)
+            await self._send(ws, send_lock, encode_response(response, response_id=request.request_id))
+            return
         if is_control_method(request):
             if request.req_method == ReqMethod.HEALTH_CHECK_GET_CONF:
                 await self._dispatch_health(ws, request, send_lock)

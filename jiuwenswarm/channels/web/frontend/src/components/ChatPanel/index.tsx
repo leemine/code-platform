@@ -176,6 +176,7 @@ interface ChatPanelProps {
   canExportShare?: boolean;
   shareExportDisabledReason?: string;
   sessionTitle?: string;
+  workbenchRooms?: React.ReactNode;
   sessionProjectName?: string;
   sessionProject?: ProjectInfo | null;
   /** Explicit project selected before a new session exists; null means global new chat. */
@@ -1214,6 +1215,7 @@ export const ChatPanel = React.memo(function ChatPanel({
   canExportShare = false,
   shareExportDisabledReason,
   sessionTitle,
+  workbenchRooms,
   sessionProjectName,
   sessionProject = null,
   topicStarterProjectId = null,
@@ -2658,6 +2660,7 @@ export const ChatPanel = React.memo(function ChatPanel({
             )}
           </div>
           <div className="chat-panel-header__actions" data-testid="chat-panel-header-actions">
+            {workbenchRooms}
             {diagnosisEntryAvailable && onToggleDiagnosis && (
               <button
                 type="button"
@@ -2922,6 +2925,7 @@ export const ChatPanel = React.memo(function ChatPanel({
                   onClearGoal={onClearGoal}
                 />
               </div>
+              {workbenchRooms}
               <div className="chat-suggestions" data-testid="chat-panel-welcome-suggestions">
                 <p className="chat-suggestions__label" data-testid="chat-panel-welcome-recommendation-label">
                   {t('chat.topicStarter.recommendations')}

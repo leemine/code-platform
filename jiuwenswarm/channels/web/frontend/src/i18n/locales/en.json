@@ -1720,6 +1720,13 @@
     }
   },
   "chat": {
+    "workbenchRooms": {
+      "disconnected": "This room is unavailable.",
+      "title": "Collaboration rooms",
+      "loading": "Loading rooms…",
+      "empty": "No rooms available",
+      "unavailable": "Couldn’t load rooms. Reopen to retry."
+    },
     "permissionSaveFailed": "Permission update could not be confirmed. Check the displayed status before continuing.",
     "recordingInProgress": "Recording. Select Stop to transcribe.",
     "duplexControls": {

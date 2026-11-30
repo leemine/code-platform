@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,12 +9,13 @@ import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { test } from 'node:test';
 
-async function open(db) {
+async function open(db, members = ['alice', 'bob'], projectScope = 'p') {
   const child = spawn(process.execPath, ['dist/main.mjs', db], { stdio: ['pipe', 'pipe', 'inherit'] });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   let count = 0;
   async function call(method, params = {}) {
     const id = String(++count);
+    if (method.startsWith('workbench_room')) params = { project_scope: projectScope, ...params };
     child.stdin.write(JSON.stringify({ id, method, params }) + '\n');
     const line = await lines.next();
     assert.equal(line.done, false, 'coordinator closed before responding');
@@ -21,7 +24,7 @@ async function open(db) {
     if (!data.ok) throw Error(data.code);
     return data.result;
   }
-  await call('initialize', { members: ['alice', 'bob'] });
+  await call('initialize', { members });
   return {
     call,
     async close() {
@@ -250,7 +253,7 @@ test('explicit expert assistance returns to the historical topic without changin
 
 test('four room tickets obey accepted prerequisites and share pinned versions with an authorized decider', async () => {
   const home = await mkdtemp(join(tmpdir(), 'superagent-room-'));
-  const side = await open(join(home, 'state.sqlite'));
+  const side = await open(join(home, 'state.sqlite'), ['alice', 'bob', 'carol'], 'loan-code');
   const c = side.call;
   try {
     const { id } = await c('workbench_room_create', { owner: 'alice', operation_id: 'room-one', title: 'Loan', project: 'loan-code' });
@@ -258,6 +261,7 @@ test('four room tickets obey accepted prerequisites and share pinned versions wi
     const bob = { owner: 'bob', room_id: id };
     await assert.rejects(c('workbench_room', bob), /NOT_FOUND/);
     await c('workbench_room_members', { ...alice, member: { id: 'bob', role: 'member' } });
+    await c('workbench_room_members', { ...alice, member: { id: 'carol', role: 'member' } });
     await c('workbench_room_message', { ...bob, operation_id: 'note', text: 'Clarify callback rules' });
     await c('workbench_room_message', { ...bob, operation_id: 'note', text: 'Clarify callback rules' });
     await assert.rejects(c('workbench_room_decide', { ...bob, choice: 'partial_notice' }), /FORBIDDEN/);
@@ -272,8 +276,9 @@ test('four room tickets obey accepted prerequisites and share pinned versions wi
       tickets.map(item => item.ticketId));
     const claim = () => c('claim', { kind: 'worker' });
     const read = () => c('workbench_room', bob);
-    const report = async op => {
+    const report = async (op, beforeReady) => {
       await c('bound', { operation_id: op.id, session_id: 'session-' + op.ticketId, project_dir: home });
+      if (beforeReady) await beforeReady();
       await c('report', { operation_id: op.id, report: { state: 'ready', summary: op.title } });
     };
     const accept = async (i, versions) => c('workbench_room_accept', {
@@ -283,9 +288,24 @@ test('four room tickets obey accepted prerequisites and share pinned versions wi
     assert.equal(first.ticketId, tickets[0].ticketId);
     assert.equal(first.reference, evidence.content);
     assert.equal(await claim(), null);
-    await report(first);
+    const carol = { owner: 'carol', room_id: id };
+    await report(first, async () => {
+      await c('waiting', { operation_id: first.id, question: 'Private worker approval?' });
+      assert.ok((await c('workbench_room', alice)).tickets[0].report);
+      assert.equal((await read()).tickets[0].report, undefined);
+      assert.equal((await c('workbench_room', carol)).tickets[0].report, undefined);
+    });
+    const pending = (await c('workbench_room', carol)).tickets[0];
+    assert.equal(pending.report, undefined);
+    assert.equal(pending.accepted, undefined);
+    const [listed] = await c('workbench_rooms', carol);
+    assert.deepEqual(Object.keys(listed).sort(), ['id', 'latestSeq', 'owner', 'readSeq', 'title', 'unreadCount', 'unreadMentions']);
     assert.equal(await claim(), null);
     await accept(0, (await read()).tickets);
+    const published = (await c('workbench_room', carol)).tickets[0];
+    assert.equal(published.accepted.summary, first.title);
+    assert.equal(published.report, undefined);
+    assert.equal((await read()).tickets[0].report, undefined);
     const parallel = [await claim(), await claim()];
     assert.deepEqual(parallel.map(op => op.ticketId), tickets.slice(1, 3).map(ticket => ticket.ticketId));
     assert.equal(parallel[0].prerequisites[0].summary, 'Use case');
@@ -314,6 +334,219 @@ test('four room tickets obey accepted prerequisites and share pinned versions wi
   }
 });
 
+test('room sequence, real mentions and read progress are scoped by membership and actor', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'shared-room-'));
+  const db = join(home, 'state.sqlite');
+  let side = await open(db, ['alice', 'bob', 'carol']);
+  const c = (...args) => side.call(...args);
+  try {
+    const create = operation_id => c('workbench_room_create', { owner: 'alice', operation_id, title: 'Project', project: 'p' });
+    const { id } = await create('main');
+    const isolated = await create('other');
+    const alice = { owner: 'alice', room_id: id };
+    const bob = { owner: 'bob', room_id: id };
+    const invite = role => c('workbench_room_members', { ...alice, member: { id: 'bob', role } });
+    const history = (actor, args) => c('workbench_room_history', { ...actor, ...args });
+    const read = (actor, seq) => c('workbench_room_read', { ...actor, seq });
+    const send = (actor, operation_id, text, mentions) => c('workbench_room_message', { ...actor, operation_id, text, mentions });
+    await assert.rejects(history(bob), /NOT_FOUND/);
+    await assert.rejects(send(alice, 'before', 'uninvited', ['bob']), /BAD_REQUEST/);
+    assert.equal((await send(alice, 'before', 'earlier')).seq, 1);
+    await invite('member');
+    assert.deepEqual((await history(bob)).messages.map(m => m.text), ['earlier']);
+    assert.equal((await history(bob)).readSeq, 1);
+    assert.equal((await send({ ...alice, room_id: isolated.id }, 'before', 'other room')).seq, 1);
+    const second = await send(alice, 'm', '  review  ', ['bob', 'alice', 'bob']);
+    assert.equal(second.seq, 2);
+    assert.equal(second.accepted, true);
+    assert.deepEqual(await send(alice, 'm', 'review', ['alice', 'bob']), second);
+    await assert.rejects(send(alice, 'm', 'review', ['bob']), /CONFLICT/);
+    await assert.rejects(send(alice, 'm', 'changed', ['alice', 'bob']), /CONFLICT/);
+    await assert.rejects(send(bob, 'bad', 'mention', ['carol']), /BAD_REQUEST/);
+    await assert.rejects(send(bob, 'bad', 'mention', ['team-worker']), /BAD_REQUEST/);
+    const third = await send(bob, 'm', 'ack', ['alice']);
+    assert.equal(third.seq, 3);
+    assert.notEqual(third.id, second.id);
+    for (const actor of [alice, bob]) {
+      const page = await history(actor, { after: 1, limit: 1 });
+      assert.equal(page.latestSeq, 3);
+      assert.equal(page.hasMore, true);
+      assert.equal(page.unreadCount, 1);
+      assert.equal(page.unreadMentions, 1);
+      assert.deepEqual(page.messages, [{ id: second.id, actor: 'alice', at: page.messages[0].at,
+        text: 'review', seq: 2, mentions: ['alice', 'bob'] }]);
+      assert.deepEqual((await history(actor, { after: 2 })).messages.map(m => m.id), [third.id]);
+      assert.equal((await history(actor, { after: 2 })).hasMore, false);
+    }
+    assert.equal((await c('workbench_rooms', { owner: 'bob' }))[0].unreadMentions, 1);
+    assert.deepEqual(await read(bob, 2), { readSeq: 2 });
+    assert.deepEqual(await read(bob, 1), { readSeq: 2 });
+    assert.deepEqual(await read(alice, 0), { readSeq: 0 });
+    assert.equal((await history(bob)).unreadCount, 0);
+    assert.equal((await history(alice)).unreadMentions, 1);
+    for (const seq of [-1, 1.5, 4, Number.MAX_SAFE_INTEGER + 1, '2']) await assert.rejects(read(bob, seq), /BAD_REQUEST/);
+    for (const args of [{ after: -1 }, { after: Number.MAX_SAFE_INTEGER + 1 }, { limit: 0 }, { limit: 101 }]) {
+      await assert.rejects(history(bob, args), /BAD_REQUEST/);
+    }
+    await invite('decider');
+    assert.equal((await history(bob)).readSeq, 2);
+    await side.close();
+    side = await open(db, ['alice', 'bob', 'carol']);
+    assert.equal((await history(bob)).readSeq, 2);
+    assert.deepEqual(await send(alice, 'm', 'review', ['alice', 'bob']), second);
+    await invite();
+    for (const action of [() => history(bob), () => read(bob, 3), () => send(bob, 'm', 'ack', ['alice'])]) {
+      await assert.rejects(action(), /NOT_FOUND/);
+    }
+    assert.deepEqual(await c('workbench_rooms', { owner: 'bob' }), []);
+    await assert.rejects(send(alice, 'removed', 'revoked', ['bob']), /BAD_REQUEST/);
+    assert.deepEqual(await send(alice, 'm', 'review', ['bob', 'alice']), second);
+    await send(alice, 'removed', 'after removal');
+    await invite('member');
+    const rejoined = await history(bob);
+    assert.equal(rejoined.readSeq, 4);
+    assert.equal(rejoined.messages.length, 4);
+    assert.equal(rejoined.unreadMentions, 0);
+    await send(alice, 'again', 'ping', ['bob']);
+    assert.equal((await history(bob)).unreadMentions, 1);
+  } finally {
+    await side.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('legacy room messages retain their IDs and insertion order across migration, retries and restart', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'shared-room-legacy-'));
+  const db = join(home, 'state.sqlite');
+  let side = await open(db);
+  const c = (...args) => side.call(...args);
+  try {
+    const { id } = await c('workbench_room_create', { owner: 'alice', operation_id: 'legacy', title: 'Legacy room', project: 'p' });
+    const alice = { room_id: id, owner: 'alice' };
+    await side.close();
+    const legacy = new DatabaseSync(db);
+    const insert = legacy.prepare("INSERT INTO record(kind,key,value) VALUES('workbench-room-message',?,?)");
+    const ids = ['one', 'two'].map((text, index) => {
+      const messageId = createHash('sha256').update(JSON.stringify(['room-message', id, 'alice', text])).digest('hex').slice(0, 32);
+      insert.run(messageId, JSON.stringify({ id: messageId, roomId: id, actor: 'alice', text,
+        at: index === 0 ? '2026-02-01T00:00:00Z' : '2026-01-01T00:00:00Z' }));
+      return messageId;
+    });
+    legacy.close();
+    side = await open(db);
+    const retry = await c('workbench_room_message', { ...alice, operation_id: 'one', text: 'one' });
+    assert.deepEqual(retry, { accepted: true, id: ids[0], seq: 1 });
+    const expected = ids.map((id, i) => ({ id, seq: i + 1, mentions: [] }));
+    const history = await c('workbench_room_history', alice);
+    assert.deepEqual(history.messages.map(({ id, seq, mentions }) => ({ id, seq, mentions })), expected);
+    const view = await c('workbench_room', alice);
+    assert.deepEqual(view.messages.map(message => message.roomId), [id, id]);
+    assert.deepEqual(view.messages.map(({ roomId, ...message }) => message), history.messages);
+    assert.equal((await c('workbench_room_message', { ...alice, operation_id: 'three', text: 'new' })).seq, 3);
+    await side.close();
+    side = await open(db);
+    assert.deepEqual((await c('workbench_room_history', alice)).messages.map(m => m.seq), [1, 2, 3]);
+  } finally {
+    await side.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('bounded room pages deliver all messages even when a full page would exceed the stdio frame', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'shared-room-large-'));
+  const side = await open(join(home, 'state.sqlite'));
+  const c = side.call;
+  try {
+    const { id } = await c('workbench_room_create', { owner: 'alice', operation_id: 'large', title: 'Large room', project: 'p' });
+    const alice = { room_id: id, owner: 'alice' };
+    const body = String.fromCharCode(1).repeat(12000);
+    for (let n = 1; n <= 12; n++) await c('workbench_room_message', { ...alice, operation_id: String(n), text: body });
+    const first = await c('workbench_room_history', alice);
+    assert.equal(first.hasMore, true);
+    assert.ok(first.messages.length > 0 && first.messages.length < 12);
+    const last = await c('workbench_room_history', { ...alice, after: first.messages.at(-1).seq });
+    assert.equal(last.hasMore, false);
+    assert.deepEqual([...first.messages, ...last.messages].map(m => m.seq), Array.from({ length: 12 }, (_, i) => i + 1));
+    const summary = await c('workbench_room', alice);
+    assert.equal(summary.messages.at(-1).seq, 12);
+    assert.ok(Buffer.byteLength(JSON.stringify(summary)) < 1024 * 1024);
+  } finally {
+    await side.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('a Gateway project change isolates rooms in the same database and preserves pre-upgrade retries', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'shared-room-project-'));
+  const db = join(home, 'state.sqlite');
+  const accounts = ['alice', 'bob'];
+  let side = await open(db, accounts, 'P1');
+  const c = (...args) => side.call(...args);
+  const owner = { owner: 'alice' };
+  const create = { ...owner, operation_id: 'same-op', title: 'Field review' };
+  const operation = { operation_id: 'same-message', text: 'before upgrade' };
+  const oldKey = (...values) => createHash('sha256').update(JSON.stringify(values)).digest('hex').slice(0, 32);
+  const legacyId = oldKey('room', 'alice', 'same-op');
+  const legacyMessageId = oldKey('room-message', legacyId, 'alice', 'same-message');
+  try {
+    await side.close();
+    const legacy = new DatabaseSync(db);
+    const insert = legacy.prepare('INSERT INTO record(kind,key,value) VALUES(?,?,?)');
+    const room = { id: legacyId, project: 'P1', owner: 'alice', members: [{ id: 'bob', role: 'member' }],
+      title: create.title, archived: { by: 'alice', at: 'v1' },
+      tickets: [{ ticketId: 't1', title: 'Published', topicId: 'old', dependencies: [] }],
+      accepted: { t1: { by: 'alice', at: 'v1', version: 'v1', summary: 'Project one summary' } } };
+    insert.run('workbench-room', legacyId, JSON.stringify(room));
+    insert.run('workbench-room', 'unknown', JSON.stringify({ ...room, id: 'unknown', project: undefined }));
+    insert.run('workbench-room-message', legacyMessageId, JSON.stringify({ id: legacyMessageId, roomId: legacyId,
+      actor: 'alice', text: operation.text, at: '2026-01-01T00:00:00Z' }));
+    legacy.close();
+    side = await open(db, accounts, 'P1');
+    const p1 = { ...owner, room_id: legacyId };
+    assert.equal((await c('workbench_room_create', create)).id, legacyId);
+    assert.deepEqual(await c('workbench_room_message', { ...p1, ...operation }), { accepted: true, id: legacyMessageId, seq: 1 });
+    const visible = await c('workbench_room', p1);
+    const summary = await c('workbench_room', { ...p1, include_messages: false });
+    const { messages, ...metadata } = visible;
+    assert.deepEqual(summary, metadata);
+    assert.equal(messages[0].id, legacyMessageId);
+    assert.equal((await c('workbench_room_archives', { owner: 'bob' }))[0].sections[0].body, 'Project one summary');
+    assert.deepEqual((await c('workbench_rooms', owner)).map(r => r.id), [legacyId]);
+    await assert.rejects(c('workbench_room', { ...owner, room_id: 'unknown' }), /NOT_FOUND/);
+    await assert.rejects(c('workbench_rooms', { ...owner, project_scope: undefined }), /BAD_REQUEST/);
+    await side.close();
+    side = await open(db, accounts, 'P2');
+    for (const actor of accounts) {
+      const target = { owner: actor, room_id: legacyId };
+      assert.deepEqual(await c('workbench_rooms', { owner: actor }), []);
+      assert.deepEqual(await c('workbench_room_archives', { owner: actor }), []);
+      for (const [method, args] of [
+        ['workbench_room', {}], ['workbench_room_history', {}], ['workbench_room_archives', {}],
+        ['workbench_room_message', operation], ['workbench_room_read', { seq: 1 }],
+        ['workbench_room_members', { member: { id: 'bob' } }], ['workbench_room_decide', { choice: 'partial_notice' }],
+        ['workbench_room_split', {}], ['workbench_room_accept', { ticket_id: 't1', version: 'v1' }],
+      ]) await assert.rejects(c(method, { ...target, ...args }), /NOT_FOUND/);
+    }
+    await assert.rejects(c('workbench_room_create', { ...create, project: 'P1' }), /BAD_REQUEST/);
+    const p2 = await c('workbench_room_create', create);
+    assert.notEqual(p2.id, legacyId);
+    assert.equal(p2.project, 'P2');
+    assert.equal((await c('workbench_room_create', create)).id, p2.id);
+    const sent = await c('workbench_room_message', { ...owner, room_id: p2.id, ...operation });
+    assert.notEqual(sent.id, legacyMessageId);
+    assert.equal(sent.seq, 1);
+    await side.close();
+    side = await open(db, accounts, 'P1');
+    assert.equal((await c('workbench_room_create', create)).id, legacyId);
+    assert.equal((await c('workbench_room_message', { ...p1, ...operation })).id, legacyMessageId);
+    assert.deepEqual((await c('workbench_room_history', p1)).messages.map(m => m.id), [legacyMessageId]);
+    await assert.rejects(c('workbench_room_history', { ...owner, room_id: p2.id }), /NOT_FOUND/);
+  } finally {
+    await side.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test('Team first assignment and native group mentions keep ownership and Ticket identity', async () => {
   const home = await mkdtemp(join(tmpdir(), 'superagent-team-'));
   const side = await open(join(home, 'state.sqlite'));
@@ -323,7 +556,7 @@ test('Team first assignment and native group mentions keep ownership and Ticket 
     assert.equal(await c('claim', { kind: 'route' }), null);
     const work = await c('claim', { kind: 'worker' });
     assert.deepEqual(work.execution, { mode: 'team', group: true });
-    await c('bound', { operation_id: work.id, session_id: 'native-team-group', project_dir: home });
+    await c('bound', { operation_id: work.id, session_id: 'native-team-group', project_dir: home, project_scope: 'p' });
     await c('team_task', { operation_id: work.id, task: { task_id: 'native-task', assignee: 'reviewer', status: 'in_progress' } });
     await c('report', { operation_id: work.id, report: { state: 'ready', summary: 'Native team summary' } });
     const [room] = await c('workbench_topics', { owner: 'alice', topic_id: 'loan' });
@@ -353,8 +586,135 @@ test('Team first assignment and native group mentions keep ownership and Ticket 
       group_reply: { sender: 'reviewer', messageId: 'native-reply' } });
     const [updated] = await c('workbench_topics', { owner: 'alice', topic_id: 'loan' });
     assert.deepEqual(updated.reports.at(-1).groupReply, { sender: 'reviewer', messageId: 'native-reply' });
+    const roomForReceipts = await c('workbench_room_create', { owner: 'alice', title: 'Receipts', operation_id: 'room' });
+    const candidates = await c('workbench_room_receipt_candidates', { owner: 'alice', room_id: roomForReceipts.id });
+    assert.deepEqual(candidates.candidates, []);
     const other = await claimDelivery();
     assert.equal(other.inputs[0].mention, 'other');
+  } finally {
+    await side.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('published receipts identify primary and assist sessions and grant read access for one group membership', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'shared-worker-grants-'));
+  const db = join(home, 'state.sqlite');
+  const accounts = ['alice', 'bob', 'carol'];
+  let side = await open(db, accounts);
+  const c = (...args) => side.call(...args);
+  try {
+    const room = await c('workbench_room_create', { owner: 'alice', operation_id: 'group', title: 'Project' });
+    const another = await c('workbench_room_create', { owner: 'alice', operation_id: 'another', title: 'Other' });
+    const alice = { owner: 'alice', room_id: room.id };
+    const bob = { owner: 'bob', room_id: room.id };
+    const carol = { owner: 'carol', room_id: room.id };
+    const roster = (id, role) => c('workbench_room_members', { ...alice, member: { id, role } });
+    await roster('bob', 'decider');
+    await roster('carol', 'member');
+    const primary = await c('workbench_message', topic('one', profile('usecase')));
+    const ticketId = primary.ticket.id;
+    const finish = async (session, summary, project = 'p') => {
+      const op = await c('claim', { kind: 'worker' });
+      const bind = { operation_id: op.id, session_id: session, project_dir: home };
+      if (project) bind.project_scope = project;
+      await c('bound', bind);
+      await c('bound', bind);
+      await c('report', { operation_id: op.id, report: { state: 'ready', summary } });
+      return op;
+    };
+    const first = await finish('worker-private-main', 'Primary ready');
+    await c('workbench_message', { ...topic('two', profile('review')), is_follow: true });
+    const assistant = await finish('worker-private-assist', 'Peer ready');
+    await c('workbench_message', { ...topic('three', profile('usecase')), is_follow: true });
+    const resumed = await c('claim', { kind: 'worker' });
+    assert.equal(resumed.kind, 'start');
+    await c('started_with_inputs', { operation_id: resumed.id });
+    const delivery = await c('claim', { kind: 'worker' });
+    assert.equal(delivery.kind, 'deliver');
+    await c('delivered', { operation_id: delivery.id });
+    await c('report', { operation_id: delivery.id, report: { state: 'ready', summary: 'Updated primary' } });
+    const topicRecords = await c('workbench_topics', { owner: 'alice', topic_id: 'loan' });
+    const reported = topicRecords[0].reports.map(item => item.id);
+    assert.deepEqual(reported, [first.id, assistant.id, delivery.id]);
+
+    const candidates = await c('workbench_room_receipt_candidates', { ...alice, limit: 1 });
+    assert.equal(candidates.candidates[0].operationId, delivery.id);
+    const rest = await c('workbench_room_receipt_candidates', { ...alice, before: candidates.nextCursor });
+    assert.deepEqual(rest.candidates.map(item => [item.operationId, item.kind, item.topicId]), [
+      [assistant.id, 'assist', 'loan'], [first.id, 'primary', 'loan']]);
+    assert.ok(!JSON.stringify(candidates).includes('worker-private-'));
+    for (const method of ['workbench_room_receipt_candidates','workbench_room_publish','workbench_room_access']) {
+      await assert.rejects(c(method, bob), /FORBIDDEN/);
+    }
+    const publish = (args, operation_id, ticket_id = ticketId) => c('workbench_room_publish', { ...args, operation_id, ticket_id });
+    await assert.rejects(publish(alice, assistant.id, 'another-ticket'), /NOT_FOUND/);
+    const bobOwnRoom = await c('workbench_room_create', { owner: 'bob', operation_id: 'mine', title: 'Mine' });
+    await assert.rejects(publish({ owner: 'bob', room_id: bobOwnRoom.id }, assistant.id), /NOT_FOUND/);
+    assert.deepEqual((await c('workbench_room_receipts', bob)).receipts, []);
+    const published = (await publish(alice, first.id)).receipt;
+    assert.equal((await publish(alice, first.id)).receipt.id, published.id);
+    const secondMain = (await publish(alice, delivery.id)).receipt;
+    const peer = (await publish(alice, assistant.id)).receipt;
+    const other = (await publish({ ...alice, room_id: another.id }, first.id)).receipt;
+    const resolve = (args, receipt, expected_version) => c('workbench_room_resolve',
+      { ...args, receipt_id: receipt.id, expected_version });
+    const list = await c('workbench_room_receipts', bob);
+    assert.equal(list.canPublish, false);
+    assert.deepEqual(list.receipts.map(item => [item.summary, item.canView]),
+      [['Peer ready', false], ['Updated primary', false], ['Primary ready', false]]);
+    assert.ok(list.receipts.every(item => !('grantedMembers' in item) && !('accessVersions' in item)));
+    assert.ok(!JSON.stringify(list).includes('worker-private-'));
+    const regularView = JSON.stringify(await c('workbench_room', bob));
+    assert.ok(!regularView.includes('worker-private-') && !regularView.includes(published.id));
+    await assert.rejects(resolve(bob, published), /FORBIDDEN/);
+    await assert.rejects(resolve(bob, other), /NOT_FOUND/);
+    assert.equal((await resolve(alice, peer)).sessionId, 'worker-private-assist');
+
+    const mutate = (receipt, enabled, command_id, expected_version) => c('workbench_room_access', {
+      ...alice, receipt_id: receipt.id, viewer_id: 'bob', enabled, command_id, expected_version,
+    });
+    const grant = await mutate(published, true, 'grant1', published.accessVersions.bob);
+    assert.deepEqual(grant.receipt.grantedMembers, ['bob']);
+    const memberAuth = await resolve(bob, published);
+    assert.equal(memberAuth.sessionId, 'worker-private-main');
+    assert.equal((await resolve(bob, secondMain)).authorizationVersion, memberAuth.authorizationVersion);
+    await assert.rejects(resolve(bob, peer), /FORBIDDEN/);
+    await assert.rejects(resolve(carol, published), /FORBIDDEN/);
+    await c('workbench_room_members', { ...alice, room_id: another.id, member:{id:'bob', role:'member'} });
+    await assert.rejects(resolve({ ...bob, room_id: another.id }, other), /FORBIDDEN/);
+    assert.equal((await mutate(published, true, 'grant1', published.accessVersions.bob)).receipt.accessVersions.bob,
+      grant.receipt.accessVersions.bob);
+    await assert.rejects(mutate(published, false, 'grant1', published.accessVersions.bob), /CONFLICT/);
+    const revoked = await mutate(published, false, 'revoke', grant.receipt.accessVersions.bob);
+    assert.deepEqual(revoked.receipt.grantedMembers, []);
+    await assert.rejects(resolve(bob, published, memberAuth.authorizationVersion), /FORBIDDEN/);
+    await mutate(published, true, 'grant1', published.accessVersions.bob);
+    assert.deepEqual((await mutate(published, false, 'revoke', grant.receipt.accessVersions.bob)).receipt.grantedMembers, []);
+    await assert.rejects(mutate(published, true, 'late-first-arrival', published.accessVersions.bob), /STALE_INTERACTION/);
+    await mutate(published, true, 'grant2', revoked.receipt.accessVersions.bob);
+    await assert.rejects(resolve(bob, published, memberAuth.authorizationVersion), /FORBIDDEN/);
+    const current = await resolve(bob, published);
+    await side.close();
+    side = await open(db, accounts);
+    assert.equal((await resolve(bob, published, current.authorizationVersion)).sessionId, memberAuth.sessionId);
+    await roster('bob', 'member');
+    assert.equal((await resolve(bob, published)).authorizationVersion, current.authorizationVersion);
+    await roster('bob');
+    await assert.rejects(resolve(bob, published), /NOT_FOUND/);
+    await roster('bob', 'member');
+    await assert.rejects(resolve(bob, published), /FORBIDDEN/);
+    await assert.rejects(mutate(published, true, 'late-membership', current.authorizationVersion), /STALE_INTERACTION/);
+    await mutate(published, true, 'grant2', revoked.receipt.accessVersions.bob);
+    await assert.rejects(resolve(bob, published), /FORBIDDEN/);
+
+    for (const [label, scope] of [['legacy', null], ['foreign', 'P2']]) {
+      const result = await c('workbench_message', { ...topic(label, profile('usecase')), topic_id: label });
+      const work = await finish('private-' + label, label, scope);
+      await assert.rejects(publish(alice, work.id, result.ticket.id), /NOT_FOUND/);
+    }
+    assert.equal((await c('workbench_room_receipt_candidates', alice)).candidates.length, 3);
+    await assert.rejects(resolve({ ...alice, project_scope: 'P2' }, published), /NOT_FOUND/);
   } finally {
     await side.close();
     await rm(home, { recursive: true, force: true });

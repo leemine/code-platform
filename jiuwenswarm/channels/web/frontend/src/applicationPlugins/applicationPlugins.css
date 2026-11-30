@@ -7,3 +7,8 @@
   border: 0;
   background: var(--color-bg);
 }
+
+/* The expanded native team or agent panel can occupy the full viewport at z-index 9999. */
+.ui-dropdown-menu.application-plugin-workbench-room-menu {
+  z-index: 10000;
+}

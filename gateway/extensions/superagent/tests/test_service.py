@@ -177,7 +177,7 @@ async def test_native_approval_drains_the_resumed_turn():
 
 @pytest.mark.asyncio
 async def test_group_creation_uses_the_native_binding_before_the_first_turn():
-    executor = SimpleNamespace(create=AsyncMock(return_value=("native-group", "/approved/project")))
+    executor = SimpleNamespace(project_id="project", create=AsyncMock(return_value=("native-group", "/approved/project")))
     service = TicketService(None, None, executor)
     service._operation = AsyncMock(return_value=True)
     operation = {"id": "open-group", "kind": "start", "owner": "owner", "ticketId": "ticket",
@@ -185,7 +185,7 @@ async def test_group_creation_uses_the_native_binding_before_the_first_turn():
     assert await service._prepare_worker(operation) is None
     executor.create.assert_awaited_once_with("owner", "open-group", "[ticket] Loan", execution=operation["execution"])
     assert service._operation.await_args_list[0].kwargs == {
-        "session_id": "native-group", "project_dir": "/approved/project",
+        "session_id": "native-group", "project_dir": "/approved/project", "project_scope": "project",
     }
     assert service._operation.await_args.args[:2] == ("report", operation)
     assert service._operation.await_args.kwargs["report"]["state"] == "ready"

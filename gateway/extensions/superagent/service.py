@@ -152,7 +152,9 @@ class TicketService:
             if execution:
                 title = f"[{operation['ticketId']}] {title}"[:140]
             session, project_dir = await self.executor.create(user, operation["id"], title, **arguments)
-            if not await self._operation("bound", operation, session_id=session, project_dir=project_dir):
+            if not await self._operation(
+                "bound", operation, session_id=session, project_dir=project_dir, project_scope=self.executor.project_id,
+            ):
                 return
             if execution.get("group"):
                 await self._operation("report", operation, report={

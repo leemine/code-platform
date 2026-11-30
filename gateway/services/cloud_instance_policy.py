@@ -7,6 +7,7 @@ from pathlib import Path
 from gateway.common.managed_codex import RELAY_ENV as CODEX_RELAY_ENV
 from gateway.common.opencode_model_policy import MODEL_POLICY_ENV
 from gateway.auth.account_authenticator import current_account
+from gateway.common.security.history_observer import active_read
 from gateway.extensions.cloud_workspace.config import OPENCODE_RELAY_ENV
 from gateway.common.security.service_auth import ServiceAuthenticator, SERVICE_AUTH_HEADER
 from gateway.common.security.provider_relay_tls import CA_ENV, CA_TARGET
@@ -140,6 +141,11 @@ class CloudInstancePolicy:
         row = self.store.by_user(user_id)
         auth = ServiceAuthenticator(row["auth_file"])
         principal = current_account()
+        read = active_read.get()
+        if read is not None:
+            if principal is None or not read.matches(wire) or read.owner != user_id or principal.user_id != read.viewer:
+                raise PermissionError("history observer binding changed")
+            return auth.sign_wire(wire, await principal.check(), principal.token, observer=True)
         if principal is None:
             return auth.sign_wire(wire, service=True)  # Narrow existing maintenance purposes.
         value = await principal.check()
@@ -152,5 +158,9 @@ class CloudInstancePolicy:
         if principal is None:
             return
         value = await principal.check()
-        if value["user_id"] != user_id:
+        read = active_read.get()
+        if read is not None:
+            if read.owner != user_id or value["user_id"] != read.viewer or value["authority"] != self.store.authority:
+                raise PermissionError("history observer delivery denied")
+        elif value["user_id"] != user_id:
             raise PermissionError("response identity differs")

@@ -18,6 +18,9 @@ import stat
 import time
 from http import HTTPStatus
 
+from gateway.common.security.history_observer import CHANNEL, PURPOSE, mark_verified, observer_wire, verify_local
+
+
 SERVICE_AUTH_ENV = "JIUWENSWARM_INSTANCE_AUTH_FILE"
 SERVICE_AUTH_HEADER = "X-Jiuwen-Gateway-Assertion"
 ASSERTION = "_organization_assertion"
@@ -87,13 +90,19 @@ class ServiceAuthenticator:
     def instance_id(self):
         return self._config()["instance_id"]
 
-    def sign_wire(self, payload: dict, principal=None, token=None, *, service=False) -> dict:
+    def sign_wire(self, payload: dict, principal=None, token=None, *, service=False, observer=False) -> dict:
         cfg = self._config()
         wire = dict(payload)
         wire.pop(ASSERTION, None)
         wire["_instance_target"] = {"instance_id": cfg["instance_id"], "epoch": cfg["epoch"]}
         owner = cfg["login_owner"]
-        if principal is not None and (principal["user_id"] != owner["actor_id"] or principal["authority"] != owner["authority"]):
+        if observer:
+            if (service or not principal or principal["authority"] != owner["authority"]
+                    or not observer_wire(wire, owner["actor_id"], principal["user_id"])):
+                raise PermissionError("invalid history observer purpose")
+        elif wire.get("channel") == CHANNEL:
+            raise PermissionError("observer authorization required")
+        elif principal is not None and (principal["user_id"] != owner["actor_id"] or principal["authority"] != owner["authority"]):
             raise PermissionError("login does not own this instance")
         if service and (principal is not None or not service_request(payload)):
             raise PermissionError("invalid maintenance purpose")
@@ -110,6 +119,8 @@ class ServiceAuthenticator:
                   "actor": owner["actor_id"] if principal is not None else None,
                   "authority": owner["authority"] if principal is not None else None,
                   "body": hashlib.sha256(canonical(wire)).hexdigest()}
+        if observer:
+            claims.update(purpose=PURPOSE, actor=principal["user_id"])
         signature = hmac.new(bytes.fromhex(cfg["signing_key"]), canonical(claims), hashlib.sha256).hexdigest()
         wire[ASSERTION] = {"claims": claims, "signature": signature}
         return wire
@@ -138,6 +149,13 @@ class ServiceAuthenticator:
             if (set(wire) != {"upgrade", "_instance_target"} or wire["upgrade"] != "agentserver"
                     or claims.get("purpose") not in (None, "upgrade") or claims.get("actor") is not None):
                 raise PermissionError("invalid upgrade purpose")
+        elif claims.get("purpose") == PURPOSE:
+            if (not observer_wire(wire, owner["actor_id"], claims.get("actor"))
+                    or claims.get("authority") != owner["authority"]
+                    or not re.fullmatch(r"[0-9a-f]{64}", str(claims.get("credential", "")))):
+                raise PermissionError("invalid history observer assertion")
+        elif wire.get("channel") == CHANNEL:
+            raise PermissionError("observer authorization required")
         elif claims.get("purpose") == "service":
             if not service_request(wire) or claims.get("actor") is not None or claims.get("credential") is not None:
                 raise PermissionError("invalid maintenance purpose")
@@ -151,7 +169,7 @@ class ServiceAuthenticator:
         if not isinstance(nonce, str) or len(nonce) != 48 or nonce in self._seen or len(self._seen) >= 10000:
             raise PermissionError("replayed or overloaded Gateway assertion")
         self._seen[nonce] = expiry
-        return owner
+        return {"actor_id": claims["actor"], "authority": owner["authority"]} if claims.get("purpose") == PURPOSE else owner
 
     def verify(self, raw: str | None) -> bool:
         try:
@@ -208,6 +226,10 @@ def bind_service_request(request):
     auth = configured_service_auth()
     if auth is not None:
         owner = auth._config()["login_owner"]["actor_id"]
+        if request.channel_id == CHANNEL:
+            if request.params.get("owner") != owner or request.user_id != request.params.get("viewer"):
+                raise PermissionError("instance observer mismatch")
+            return request
         if request.user_id and request.user_id != owner:
             raise PermissionError("instance request owner mismatch")
         request.user_id = owner
@@ -217,9 +239,15 @@ def bind_service_request(request):
 def verify_service_message(data: dict):
     try:
         auth = configured_service_auth()
+        if auth is None and (data.get("channel") == CHANNEL or data.get("channel_id") == CHANNEL):
+            mark_verified(data, verify_local(data))
         if auth is not None:
             owner = auth.verify_wire(data)
             supplied = data.get("user_id")
+            if data.get("channel") == CHANNEL:
+                data["user_id"] = owner["actor_id"]
+                mark_verified(data, data["params"])
+                return
             if supplied and supplied != owner["actor_id"]:
                 raise PermissionError("instance owner mismatch")
             data["user_id"] = owner["actor_id"]

@@ -114,6 +114,8 @@ class TicketAPI:
         service = self.plugin.service
         if service is None:
             raise HTTPException(503, detail="PLUGIN_NOT_READY")
+        if method.startswith("workbench_room"):
+            fields["project_scope"] = self.plugin.settings["project_id"]
         try:
             return await service.sidecar.call(method, {"owner": owner, **fields})
         except SidecarError as error:

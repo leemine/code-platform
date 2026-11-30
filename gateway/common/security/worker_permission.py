@@ -92,3 +92,10 @@ def verifies_full_access(signature: object, session_id: str, user_id: str, proje
     except OSError:
         return False
     return hmac.compare_digest(signature, expected)
+
+
+def observer_signature(payload: bytes) -> str:
+    """MAC domain reserved for one read of an application's shared-host history."""
+    if not os.getenv(WORKER_PERMISSION_KEY_FILE_ENV, "").strip():
+        raise PermissionError("a shared-host observer requires an explicitly provisioned host key")
+    return hmac.new(_key(), b"workbench-history-read-v1\x00" + payload, hashlib.sha256).hexdigest()
