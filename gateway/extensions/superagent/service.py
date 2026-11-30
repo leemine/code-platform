@@ -8,6 +8,8 @@ from dataclasses import dataclass
 import json
 import logging
 
+from gateway.auth.request_scope import current_scope
+from gateway.extensions.superagent.platform_executor import PlatformExecutionError
 from gateway.extensions.superagent.sidecar import SidecarError
 
 logger = logging.getLogger(__name__)
@@ -23,33 +25,59 @@ class PendingInteraction:
 
 
 class TicketService:
-    def __init__(self, sidecar, router, executor):
+    def __init__(self, sidecar, router, executor, *, account_authority=None):
         self.sidecar = sidecar
         self.router = router
         self.executor = executor
+        self.account_authority = account_authority
+        self._accounts = {}
         self.tasks = []
         self.interactions = {}
         self.dispatch_lock = asyncio.Lock()
 
+    def remember_account(self, principal):
+        # Account assertions are request process state. Persist only the actor ID
+        # with the execution intent so reboot and logout cannot replay old tokens.
+        self._accounts[principal.user_id] = principal
+
     def start(self):
         if not self.tasks:
-            self.tasks = [asyncio.create_task(self._loop(kind)) for kind in ("route", "worker", "stop")]
+            self.tasks = [asyncio.create_task(self._loop(kind)) for kind in ("route", "worker", "worker", "stop")]
 
     async def close(self):
         for task in self.tasks:
             task.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
         self.tasks.clear()
+        self._accounts.clear()
         await self.sidecar.close()
 
     async def _loop(self, kind):
         while True:
             operation = None
+            authorization = None
             try:
-                operation = await self.sidecar.call("claim", {"kind": kind})
+                scoped = self.account_authority is not None and self.account_authority() is not None
+                arguments = {"kind": kind}
+                if scoped:
+                    arguments["authorized_owners"] = list(self._accounts)
+                operation = await self.sidecar.call("claim", arguments)
                 if operation is None:
                     await asyncio.sleep(0.4)
                     continue
+                if scoped:
+                    principal = self._accounts.get(operation["owner"])
+                    if principal is None:
+                        await self._operation("defer", operation)
+                        continue
+                    try:
+                        await principal.check()
+                    except (PermissionError, OSError, RuntimeError, ValueError):
+                        if self._accounts.get(operation["owner"]) is principal:
+                            self._accounts.pop(operation["owner"])
+                        await self._operation("defer", operation)
+                        continue
+                    authorization = current_scope.set(principal)
                 if kind == "route":
                     await self._route(operation)
                 elif kind == "stop":
@@ -66,6 +94,9 @@ class TicketService:
                     with contextlib.suppress(SidecarError):
                         await self._operation("uncertain", operation)
                 await asyncio.sleep(0.5)
+            finally:
+                if authorization is not None:
+                    current_scope.reset(authorization)
 
     async def _operation(self, method, operation, **fields):
         return await self.sidecar.call(method, {"operation_id": operation["id"], **fields})
@@ -78,7 +109,10 @@ class TicketService:
         async with self.dispatch_lock:
             session = operation.get("session_id")
             if session:
-                await self.executor.stop(operation["owner"], session, operation["id"])
+                arguments = {"execution": operation["execution"]} if operation.get("execution") else {}
+                await self.executor.stop(operation["owner"], session, operation["id"], **arguments)
+            for assistance in operation.get("assistance", []):
+                await self.executor.stop(operation["owner"], assistance["session_id"], assistance["id"])
             await self._operation("stopped", operation)
             awaiting = self.interactions.pop(operation["ticketId"], None)
             if awaiting and not awaiting.answer.done():
@@ -108,21 +142,38 @@ class TicketService:
         user = operation["owner"]
         session = operation.get("session_id")
         project_dir = operation.get("project_dir")
-        if operation["kind"] == "start":
+        execution = operation.get("execution") or {}
+        arguments = {"execution": execution} if execution else {}
+        if operation["kind"] in {"start", "assist"}:
             if session:
                 await self._operation("started_with_inputs", operation)
                 return
-            session, project_dir = await self.executor.create(user, operation["id"], operation["title"])
+            title = operation["title"]
+            if execution:
+                title = f"[{operation['ticketId']}] {title}"[:140]
+            session, project_dir = await self.executor.create(user, operation["id"], title, **arguments)
             if not await self._operation("bound", operation, session_id=session, project_dir=project_dir):
+                return
+            if execution.get("group"):
+                await self._operation("report", operation, report={
+                    "state": "ready", "summary": "已创建原生 Team 协作会话。选择专家加入后可点名发起协作。",
+                })
                 return
         if not session or not project_dir:
             raise SidecarError("PROJECT_BINDING_UNCONFIRMED")
         work = {
-            "request": operation.get("original") if operation["kind"] == "start" else None,
+            "request": operation.get("original") if operation["kind"] in {"start", "assist"} else None,
             "routing_instruction": operation.get("instruction"),
             "followups": operation.get("inputs", []),
-            "reference": operation.get("reference") if operation["kind"] == "start" else None,
+            "accepted_prerequisites": operation.get("prerequisites", []),
+            "existing_ticket": operation.get("assistanceContext"),
+            "reference": operation.get("reference") if operation["kind"] in {"start", "assist"} else None,
         }
+        expert = execution.get("expert")
+        if expert is not None:
+            work["expert_profile"] = expert
+        if execution.get("mode") == "team":
+            work["team_instruction"] = "Assign concrete work to team members using native Task tools. Preserve the Ticket scope and report the outcome."
         prompt = (
             "Execute the authorized work in the configured Code project. Use the current project directory "
             "for relative paths and keep the work within that directory. Follow the user's tool and file constraints. "
@@ -131,14 +182,81 @@ class TicketService:
             "For blocked work, put any question for the person in question. Report only work you actually performed.\n"
             + json.dumps(work, ensure_ascii=False)
         )
-        return session, self.executor.stream(user, session, project_dir, operation["id"], prompt)
+        if execution.get("group"):
+            inputs = operation.get("inputs") or []
+            prompt = inputs[0]["text"] if inputs else operation["original"]
+            if inputs and inputs[0].get("mention"):
+                arguments["mentions"] = [inputs[0]["mention"]]
+        return session, self.executor.stream(user, session, project_dir, operation["id"], prompt, **arguments)
+
+    async def _record_team_task(self, operation, native_task):
+        if not isinstance(native_task, dict):
+            return
+        task = {key: native_task.get(key) for key in ("task_id", "assignee", "status")}
+        if all(isinstance(value, str) and 0 < len(value) <= 160 for value in task.values()):
+            await self._operation("team_task", operation, task=task)
+
+    async def _save_team_result(self, operation, session, final):
+        try:
+            snapshot = await self.executor.team_snapshot(operation["owner"], session)
+        except (PlatformExecutionError, TimeoutError):
+            logger.warning("SuperAgent could not read the native Team task snapshot")
+        else:
+            for item in snapshot.get("tasks", []):
+                await self._record_team_task(operation, item)
+        await self._operation("report", operation, report=self._report(final or {}))
+
+    async def _public_group_reply(self, operation, session, target, client_message_id):
+        offset = 0
+        trigger_seen = False
+        while offset is not None:
+            history = await self.executor.group_history(operation["owner"], session, offset)
+            if history.get("group_id") != session:
+                raise PlatformExecutionError("GROUP_HISTORY_SCOPE_MISMATCH")
+            for message in history["messages"]:
+                if message.get("session_id") != session:
+                    raise PlatformExecutionError("GROUP_HISTORY_SCOPE_MISMATCH")
+                if message.get("sender") == "user" and message.get("client_message_id") == operation["id"]:
+                    trigger_seen = target in message.get("mentions", [])
+                if trigger_seen and message.get("sender") == target and message.get("client_message_id") == client_message_id:
+                    content, identity = message.get("content"), message.get("message_id")
+                    if isinstance(content, str) and content.strip() and isinstance(identity, str) and identity:
+                        return {"id": identity, "sender": target, "content": content[:12000]}
+            next_offset = history.get("next_offset")
+            if next_offset is not None and (type(next_offset) is not int or next_offset <= offset):
+                raise PlatformExecutionError("INVALID_GROUP_HISTORY_CURSOR")
+            offset = next_offset
+        return None
+
+    @staticmethod
+    def _public_post_client_id(event):
+        call = event.get("tool_call") or {}
+        try:
+            arguments = json.loads(call.get("arguments", ""))
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(arguments, dict) or call.get("name") != "group_send_message":
+            return None
+        identity = arguments.get("client_message_id")
+        return identity if isinstance(identity, str) and identity else None
 
     async def _consume(self, stream, operation, session, first_event=None):
         delivered = False
+        team = (operation.get("execution") or {}).get("mode") == "team"
+        final = None
+        group_posts = {}
+        group_accepted = False
+        group = (operation.get("execution") or {}).get("group")
+        target = next((item["mention"] for item in operation.get("inputs", []) if item.get("mention")), None)
         async with contextlib.aclosing(self._execution_events(stream, operation, session, first_event)) as events:
             async for event in events:
                 kind = event.get("event_type")
-                if kind in {"chat.tool_call", "chat.delta", "chat.final", "chat.ask_user_question"}:
+                if team and kind == "team.task":
+                    await self._record_team_task(operation, event.get("event"))
+                if group and kind == "team.group_message.accepted":
+                    identity = event.get("client_message_id") or (event.get("message") or {}).get("client_message_id")
+                    group_accepted = identity == operation["id"] or group_accepted
+                if kind in {"chat.tool_call", "chat.delta", "chat.final", "chat.ask_user_question"} or group_accepted:
                     if operation["kind"] == "deliver" and not delivered:
                         await self._operation("delivered", operation)
                         delivered = True
@@ -147,15 +265,50 @@ class TicketService:
                         "state": "failed", "summary": "Platform execution failed.",
                     })
                     return
-                if kind == "chat.final" and event.get("complete"):
-                    await self._operation("report", operation, report=self._report(event))
+                if group_accepted and not target and event.get("complete"):
+                    await self._operation("report", operation, report={
+                        "state": "ready", "summary": "Team 已接收该群消息。点名群成员可发起定向协作。",
+                    })
+                    return
+                if target and event.get("member_name") == target:
+                    if kind == "chat.tool_call":
+                        call_id = (event.get("tool_call") or {}).get("tool_call_id")
+                        post_id = self._public_post_client_id(event)
+                        if call_id and post_id:
+                            group_posts[call_id] = post_id
+                    elif kind == "chat.tool_result" and event.get("tool_name") == "group_send_message" \
+                            and event.get("success") is not False:
+                        post_id = group_posts.get(event.get("tool_call_id"))
+                        if post_id:
+                            reply = await self._public_group_reply(operation, session, target, post_id)
+                            if reply:
+                                await self._operation("report", operation,
+                                    report={"state": "ready", "summary": reply["content"]},
+                                    group_reply={"messageId": reply["id"], "sender": reply["sender"]})
+                                return
+                if kind == "chat.final":
+                    if not team and event.get("complete"):
+                        await self._operation("report", operation, report=self._report(event))
+                        return
+                    authentic = event.get("member_name") == target if target else event.get("role") in (None, "leader")
+                    if authentic and event.get("content"):
+                        final = event
+                if not team and event.get("complete") and final:
+                    await self._operation("report", operation, report=self._report(final))
+                    return
+                if team and not target and kind == "chat.processing_status" and event.get("is_processing") is False \
+                        and event.get("is_complete") is True and isinstance(event.get("member_count"), int):
+                    # Native Team can emit many finals per Round. Counters identify the
+                    # runtime's explicit idle/completed boundary, distinct from transport EOF.
+                    await self._save_team_result(operation, session, final)
                     return
         await self._operation("uncertain", operation)
 
     async def _execution_events(self, stream, operation, session, first_event):
         control = None
         next_event = None
-        async with contextlib.aclosing(stream):
+        async with contextlib.AsyncExitStack() as active:
+            await active.enter_async_context(contextlib.aclosing(stream))
             try:
                 while True:
                     try:
@@ -182,9 +335,16 @@ class TicketService:
                     answer = await self._wait_for_interaction(operation, session, event)
                     if answer is None:
                         return
-                    control = asyncio.create_task(self.executor.answer(
-                        operation["owner"], session, event["request_id"], event["source"], answer,
-                    ))
+                    arguments = (operation["owner"], session, event["request_id"], event["source"], answer)
+                    execution = operation.get("execution")
+                    if getattr(self.executor, "uses_interaction_stream", lambda _: False)(execution):
+                        await stream.aclose()
+                        stream = self.executor.resume_interaction(*arguments, execution=execution)
+                        await active.enter_async_context(contextlib.aclosing(stream))
+                    else:
+                        control = asyncio.create_task(self.executor.answer(
+                            *arguments, **({"execution": execution} if execution else {}),
+                        ))
             finally:
                 pending = [task for task in (next_event, control) if task is not None]
                 for task in pending:

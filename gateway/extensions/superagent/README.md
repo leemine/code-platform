@@ -1,6 +1,6 @@
 # SuperAgent Gateway application plugin
 
-The opt-in plugin makes the original SuperAgent administration panel and Workbench available in the WorkSwarm sidebar. Gateway verifies identity and project scope. The platform declared-Agent Process CLI runs the Router with an empty tool list and validates its structured output. Each Worker uses an ordinary platform Code session bound to the configured project and `opencode-direct`. SQLite persists tickets, execution intents and session bindings. The runtime requires the platform, Node.js, and OpenCode.
+The opt-in plugin makes the original SuperAgent administration panel and Workbench available in the WorkSwarm sidebar. Gateway verifies identity and project scope. The platform declared-Agent Process CLI runs the Router with an empty tool list and validates its structured output. The standard Worker uses a platform Code session bound to the configured project and `opencode-direct` by default. SQLite persists tickets, execution intents and session bindings. The runtime requires the platform, Node.js, and OpenCode.
 
 ## Build and enable
 
@@ -21,8 +21,26 @@ superagent:
 
 The panel displays WorkSwarm data for Sources, Threads, Decisions and Tickets. Open Worker Session links navigate to WorkSwarm. Deployment configuration is read-only in the panel. The pilot runs the Router once per new request. Host-specific setup, editable policy and prompts, and the persistent Router management session are deferred. The Workbench catalog is a pinned prototype dataset. Workbench rulings address business questions from a Worker report. Provider interactions that request approval use the native WorkSwarm authorization card.
 
-SuperAgent Worker sessions use the provider's Full Access profile. The Gateway signs each Worker turn for its session, owner, project, provider, request ID and input. WorkSwarm stores a separate verified session binding. Ordinary sessions use the existing WorkSwarm permission setting. The default execution provider is `opencode-direct`. Other providers must declare support for application Worker permission profiles. For split deployments with separate data directories, provision the same 32-byte private key in both services and set `JIUWENSWARM_APPLICATION_WORKER_KEY_FILE` to its absolute path on each host. Local processes sharing the data directory use a private key created by the Gateway.
+Router-managed legacy Worker turns use the provider's Full Access profile. Named expert and native Team turns use the ordinary platform permission flow. The Gateway signs each Worker turn for its session, owner, project, provider, request ID and input. WorkSwarm stores a separate verified session binding. Ordinary sessions use the existing WorkSwarm permission setting. The default execution provider is `opencode-direct`. Other providers must declare support for application Worker permission profiles. For split deployments with separate data directories, provision the same 32-byte private key in both services and set `JIUWENSWARM_APPLICATION_WORKER_KEY_FILE` to its absolute path on each host. Local processes sharing the data directory use a private key created by the Gateway.
 
 The build verifies the original panel Git blobs and the original Workbench snapshot using `frontend/vendor/SOURCE.json`. The latter is the original prototype's local standalone build, with its own byte hashes. The generated package combines that HTML with a small transport adapter and includes the original license. The build and runtime need neither DSH nor Cordis packages.
 
 A restart leaves an in-flight Worker request in **待核对** when the transport outcome is unavailable. Inspect the saved platform Session and its history before deciding the disposition. If a stop acknowledgement was lost, use **重试停止** to recheck the same Session. The pilot preserves the project execution slot while a previous Worker could still be active.
+
+## Workbench collaboration pilot
+
+In the Workbench composer, leave **专家协作** empty for standard routing. Select a historical topic and a configured expert to send scoped work into that Ticket. A new named expert uses a related execution Session, and its result appears in the original topic. The primary Session link and Ticket ID stay stable.
+
+Configure `expert_skills` as a map from Workbench expert IDs to installed runtime Skill names. The loan exercise uses `w-usecase`, `w-proto`, `w-data`, and `w-review`. Enable `native_team: true` to show **指派 Team** for new topics. The Team execution provider defaults to `harness` and uses the registered project, Native Team task tools, and the WorkSwarm Session link. The endpoint `GET /api/superagent/v1/workbench/topics/{topic_id}/team` reads the bound native snapshot for the authenticated owner.
+
+To expose **新建 Team 协作会话**, also configure `group_experts`. Keys are Workbench expert IDs. Values contain a native `kind` (`expert` or `expert_team`), installed `definition_id`, and public `member_name`. An optional `display_name` controls the label. This opens a new native group under the Ticket. Invitations use native GroupService registration and mentions address the returned `member_name`. **查看 Team 原生回执** reads that group's native history.
+
+**创建联合贷协作室** starts the UC-LCP-037 exercise in the registered project. Add an existing authenticated participant as a member or decision maker. After recording the notification rule, the owner submits four linked Tickets. The use case must be accepted before prototype and technical design run. Both accepted versions are required before acceptance preparation runs. Accepting the last result pins all four versions in the room archive. The prototype under Watchdog runs the same callback scenario with synthetic inputs and the selected notification rule.
+
+### Code projects and cloud containers
+
+Workbench binds new Ticket sessions to the registered Code project in `superagent.project_id` and checks the project ID, absolute directory and Code mode in the platform response. On cloud deployments, the existing CloudWorkspace environment endpoint prepares or resumes the account container through AgentOS. The Workbench worker applies the authenticated account scope to background operations and rechecks it before dispatch. Account assertions stay in Gateway memory. Queued work can resume after the owner signs in again.
+
+For formal Team reviews, enable `modes.team.jiuwen_team.enable_task_verification` on the pilot instance and set `superagent.team_dispatch_mode: scheduled` for new Workbench Team tickets. The dispatch mode is recorded at intake.
+
+For targeted public-group work, Workbench correlates the expert's native `group_send_message` invocation with the persistent public-group message and the original mention. Its Ticket records the public reply and native message ID.

@@ -117,3 +117,180 @@ async def test_stop_drains_only_after_runtime_receives_dispatch():
         runtime_ready.set()
         await asyncio.gather(worker, cancel)
     executor.stop.assert_awaited_once_with("owner", "session", "cancel")
+
+
+@pytest.mark.asyncio
+async def test_team_result_uses_leader_report_and_native_idle_boundary():
+    service = TicketService(None, None, SimpleNamespace(team_snapshot=AsyncMock(return_value={
+        "tasks": [{"task_id": "task", "assignee": "reviewer", "status": "completed"}],
+    })))
+    service._operation = AsyncMock()
+    operation = {"id": "op", "owner": "owner", "kind": "start", "execution": {"mode": "team"}}
+
+    async def stream():
+        yield {"event_type": "chat.final", "role": "leader", "content": '{"state":"ready","summary":"Reviewed"}'}
+        yield {"event_type": "chat.final", "role": "teammate", "content": '{"state":"ready","summary":"Member"}'}
+        yield {"event_type": "chat.processing_status", "is_processing": False, "is_complete": True, "member_count": 2}
+
+    await service._consume(stream(), operation, "native")
+    service.executor.team_snapshot.assert_awaited_once_with("owner", "native")
+    assert [item.args[0] for item in service._operation.await_args_list] == ["team_task", "report"]
+    assert service._operation.await_args.kwargs["report"]["summary"] == "Reviewed"
+
+
+@pytest.mark.asyncio
+async def test_group_post_requires_matching_native_acknowledgment():
+    service = TicketService(None, None, None)
+    service._operation = AsyncMock()
+    operation = {"id": "group-op", "kind": "start", "execution": {"mode": "team", "group": True}}
+
+    async def stream(client_message_id):
+        yield {"event_type": "team.group_message.accepted", "client_message_id": client_message_id}
+        yield {"complete": True}
+
+    await service._consume(stream("other"), operation, "group")
+    service._operation.assert_awaited_once_with("uncertain", operation)
+    service._operation.reset_mock()
+    await service._consume(stream("group-op"), operation, "group")
+    assert service._operation.await_args.args[0] == "report"
+    assert service._operation.await_args.kwargs["report"]["state"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_native_approval_drains_the_resumed_turn():
+    async def interrupted():
+        yield {"event_type": "chat.ask_user_question", "request_id": "approval", "source": "permission_interrupt"}
+
+    async def resumed(*args, **kwargs):
+        assert args[:4] == ("owner", "native", "approval", "permission_interrupt")
+        yield {"event_type": "chat.final", "content": '{"state":"ready","summary":"After approval"}'}
+        yield {"complete": True}
+
+    executor = SimpleNamespace(uses_interaction_stream=lambda _: True, resume_interaction=resumed)
+    service = TicketService(None, None, executor)
+    service._operation = AsyncMock()
+    service._wait_for_interaction = AsyncMock(return_value=[{"selected_options": ["allow_once"]}])
+    operation = {"id": "op", "owner": "owner", "kind": "assist", "execution": {"mode": "single"}}
+    await service._consume(interrupted(), operation, "native")
+    service._operation.assert_awaited_once_with("report", operation, report={"state": "ready", "summary": "After approval"})
+
+
+@pytest.mark.asyncio
+async def test_group_creation_uses_the_native_binding_before_the_first_turn():
+    executor = SimpleNamespace(create=AsyncMock(return_value=("native-group", "/approved/project")))
+    service = TicketService(None, None, executor)
+    service._operation = AsyncMock(return_value=True)
+    operation = {"id": "open-group", "kind": "start", "owner": "owner", "ticketId": "ticket",
+                 "title": "Loan", "execution": {"mode": "team", "group": True}}
+    assert await service._prepare_worker(operation) is None
+    executor.create.assert_awaited_once_with("owner", "open-group", "[ticket] Loan", execution=operation["execution"])
+    assert service._operation.await_args_list[0].kwargs == {
+        "session_id": "native-group", "project_dir": "/approved/project",
+    }
+    assert service._operation.await_args.args[:2] == ("report", operation)
+    assert service._operation.await_args.kwargs["report"]["state"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_executor_confirms_the_platform_code_mode():
+    from gateway.extensions.superagent.platform_executor import PlatformExecutionError, PlatformExecutor
+
+    payload = {"session_id": "code", "projectId": "project", "projectDir": "/approved/code", "workMode": "work"}
+    client = SimpleNamespace(send_request=AsyncMock(return_value=SimpleNamespace(payload=payload, ok=True)))
+    executor = PlatformExecutor(client, "project", {})
+    with pytest.raises(PlatformExecutionError, match="CODE_MODE_UNCONFIRMED"):
+        await executor.create("owner", "create", "Ticket")
+    payload["workMode"] = "code"
+    assert await executor.create("owner", "create-code", "Ticket") == ("code", "/approved/code")
+
+
+@pytest.mark.asyncio
+async def test_background_cloud_dispatch_revalidates_the_authenticated_owner():
+    from gateway.auth.request_scope import current_scope
+
+    calls = []
+    dispatched = asyncio.Event()
+    operation = {"id": "op", "owner": "owner"}
+    principal = SimpleNamespace(user_id="owner", check=AsyncMock(side_effect=PermissionError("expired")))
+    refreshed = SimpleNamespace(user_id="owner", check=AsyncMock())
+
+    async def call(method, params):
+        calls.append((method, params))
+        if method == "claim" and params["authorized_owners"]:
+            return operation
+        if method == "defer":
+            service.remember_account(refreshed)
+        return None
+
+    async def worker(claimed):
+        assert claimed == operation
+        assert current_scope.get() is refreshed
+        dispatched.set()
+        await asyncio.Future()
+
+    service = TicketService(SimpleNamespace(call=call), None, None, account_authority=lambda: True)
+    service.remember_account(principal)
+    service._worker = worker
+    task = asyncio.create_task(service._loop("worker"))
+    try:
+        async with asyncio.timeout(2):
+            await dispatched.wait()
+        assert calls == [("claim", {"kind": "worker", "authorized_owners": ["owner"]}),
+                         ("defer", {"operation_id": "op"}),
+                         ("claim", {"kind": "worker", "authorized_owners": ["owner"]})]
+        principal.check.assert_awaited_once()
+        refreshed.check.assert_awaited_once()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_targeted_reply_reads_the_correlated_native_public_message():
+    history = AsyncMock(side_effect=[
+        {"group_id": "group", "messages": [
+            {"session_id": "group", "sender": "reviewer", "client_message_id": "native-post", "message_id": "old", "content": "old"},
+            {"session_id": "group", "sender": "user", "client_message_id": "op", "mentions": ["reviewer"]},
+        ], "next_offset": 2},
+        {"group_id": "group", "messages": [
+            {"session_id": "group", "sender": "reviewer", "client_message_id": "unrelated", "message_id": "other", "content": "unrelated"},
+            {"session_id": "group", "sender": "reviewer", "client_message_id": "native-post", "message_id": "stored", "content": "actual public reply"},
+        ], "next_offset": None},
+    ])
+    service = TicketService(None, None, SimpleNamespace(group_history=history))
+    service._operation = AsyncMock()
+    op = {"id": "op", "owner": "owner", "kind": "deliver", "execution": {"mode": "team", "group": True},
+          "inputs": [{"mention": "reviewer"}]}
+
+    async def stream():
+        yield {"event_type": "chat.processing_status", "is_processing": False, "is_complete": True, "member_count": 2}
+        yield {"event_type": "chat.final", "member_name": "reviewer", "content": "posted"}
+        yield {"event_type": "chat.tool_call", "member_name": "reviewer", "tool_call": {
+            "name": "group_send_message", "tool_call_id": "tool", "arguments": '{"client_message_id":"native-post"}',
+        }}
+        yield {"event_type": "chat.tool_result", "member_name": "reviewer", "tool_name": "group_send_message",
+               "tool_call_id": "tool", "success": False}
+        yield {"event_type": "chat.tool_result", "member_name": "reviewer", "tool_name": "group_send_message",
+               "tool_call_id": "tool", "success": True}
+
+    await service._consume(stream(), op, "group")
+    assert [item.args for item in history.await_args_list] == [("owner", "group", 0), ("owner", "group", 2)]
+    assert [item.args[0] for item in service._operation.await_args_list] == ["delivered", "report"]
+    assert service._operation.await_args.kwargs == {"report": {"state": "ready", "summary": "actual public reply"},
+                                                    "group_reply": {"messageId": "stored", "sender": "reviewer"}}
+
+
+@pytest.mark.asyncio
+async def test_targeted_reply_does_not_use_private_final_or_early_idle():
+    service = TicketService(None, None, None)
+    service._operation = AsyncMock()
+    op = {"id": "op", "owner": "owner", "kind": "deliver", "execution": {"mode": "team", "group": True},
+          "inputs": [{"mention": "reviewer"}]}
+
+    async def stream():
+        yield {"event_type": "chat.final", "member_name": "reviewer", "content": "private final"}
+        yield {"event_type": "chat.processing_status", "is_processing": False, "is_complete": True, "member_count": 2}
+        yield {"complete": True}
+
+    await service._consume(stream(), op, "group")
+    assert [item.args[0] for item in service._operation.await_args_list] == ["delivered", "uncertain"]

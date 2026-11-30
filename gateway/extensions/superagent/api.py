@@ -8,6 +8,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from gateway.auth.account_authenticator import current_account
 from gateway.extensions.auth.credential_authenticator import AuthContext
 from gateway.extensions.sdk.application_plugin import HTTPRouteContribution
 from gateway.extensions.superagent.sidecar import SidecarError
@@ -18,7 +19,7 @@ PREFIX = "/api/superagent/v1"
 _ERRORS = {
     "FORBIDDEN": 403, "NOT_FOUND": 404, "BAD_REQUEST": 400, "CONFLICT": 409,
     "TICKET_STOPPED": 409, "EXECUTION_UNCERTAIN": 409, "STALE_INTERACTION": 409,
-    "INVALID_ANSWER": 400,
+    "INVALID_ANSWER": 400, "ROOM_DECISION_REQUIRED": 409,
 }
 
 
@@ -89,6 +90,12 @@ class TicketAPI:
         owner = details.get("routing_user_id") or result.user_id
         if owner not in self.plugin.settings["members"]:
             raise HTTPException(403, detail="PROJECT_NOT_ALLOWED")
+        if account is not None:
+            principal = current_account()
+            if principal is None or principal.user_id != owner:
+                raise HTTPException(401, detail="AUTHENTICATION_REQUIRED")
+            if self.plugin.service is not None:
+                self.plugin.service.remember_account(principal)
         return owner
 
     @staticmethod
@@ -147,7 +154,7 @@ class TicketAPI:
         ticket_id = request.path_params["ticket_id"]
         data = await self._body(request, InteractionInput)
         ticket = await self._call("ticket", owner, ticket_id=ticket_id)
-        if ticket.get("outcome"):
+        if (ticket.get("ended") or {}).get("by") == "human":
             raise HTTPException(409, detail="TICKET_ENDED")
         try:
             self.plugin.service.answer(ticket_id, owner, request.path_params["interaction_id"],

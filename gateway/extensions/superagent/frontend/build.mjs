@@ -46,18 +46,29 @@ await writeFile(new URL('workbench-fixtures.json', out), JSON.stringify({ asset,
 
 const originalBridge = await read('vendor/workbench/standalone-bridge.js')
 const originalWorkbench = await read('vendor/workbench/index.html')
-const changes = JSON.parse(await read('src/workbench-bridge.json'))
-let bridge = originalBridge
-for (const [before, after] of changes) {
-  if (bridge.split(before).length !== 2) throw new Error('Workbench adapter anchor changed: ' + before)
-  bridge = bridge.replace(before, () => after)
+const bridge = await read('src/workbench.js')
+
+function replaceOnce(html, before, after) {
+  if (html.split(before).length !== 2) throw new Error('Workbench adapter anchor changed: ' + before)
+  return html.replace(before, () => after)
 }
-if (originalWorkbench.split(originalBridge).length !== 2) throw new Error('Original Workbench bridge mismatch')
-await writeFile(new URL('workbench.html', out), originalWorkbench.replace(originalBridge, () => bridge))
+
+let workbench = replaceOnce(originalWorkbench, originalBridge, bridge)
+workbench = replaceOnce(workbench, '    <div class="chat-rule">\n      <span class="cr-main">',
+  "    ${__req('js/workbench-live.js').roomBar()}\n    <div class=\"chat-rule\">\n      <span class=\"cr-main\">")
+workbench = replaceOnce(workbench, "<button class=\"send-btn\" data-act=\"send\">${icon('send', 15)}</button>",
+  "<button class=\"send-btn\" data-act=\"send\" data-testid=\"workbench-send\">${__req('js/workbench-live.js').sendLabel() || icon('send', 15)}</button>")
+workbench = replaceOnce(workbench,
+  "  <div class=\"rail-card\">\n    <div class=\"rail-head\">\n      <span>${icon('users', 14)} 后台 Worker 团队",
+  "  ${__req('js/workbench-live.js').prototypeCard(p.id)}\n  <div class=\"rail-card\">\n    <div class=\"rail-head\">\n      <span>${icon('users', 14)} 后台 Worker 团队")
+workbench = replaceOnce(workbench, 'const person = isBot ? BOT : getMember(m.authorId);',
+  'const person = isBot ? BOT : m.livePerson ?? getMember(m.authorId);')
+await writeFile(new URL('workbench.html', out), workbench)
 for (const [from, to] of [
   ['src/panel.html', 'panel.html'], ['vendor/SOURCE.json', 'SOURCE.json'],
   ['vendor/panel/LICENSE', 'SUPERAGENT.LICENSE'],
   ['vendor/workbench/business-catalog.json', 'business-catalog.json'], ['vendor/workbench/experts.json', 'experts.json'],
+  ['src/loan-prototype.html', 'loan-prototype.html'],
 ]) {
   await copyFile(new URL(from, root), new URL(to, out))
 }

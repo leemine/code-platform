@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>联合贷放款回调原型</title>
+<style>
+  :root{font-family:system-ui,sans-serif;color:#20263c;background:#f4f5fb}
+  body{margin:0;padding:24px}
+  main{max-width:780px;margin:auto}
+  section{margin-top:16px;padding:20px;background:#fff;border:1px solid #e1e3ee;border-radius:12px}
+  h1,h2{margin:0 0 12px} p{line-height:1.6}
+  button{background:#5044db;color:#fff;border:0;border-radius:8px;padding:10px;margin:4px;cursor:pointer}
+  button:disabled{opacity:.45;cursor:default}
+  table{border-collapse:collapse;width:100%;text-align:left}
+  th,td{padding:9px;border-bottom:1px solid #e1e3ee}
+  .numbers{display:flex;gap:32px;flex-wrap:wrap}
+  .numbers strong{font-size:24px}
+</style>
+</head>
+<body>
+<main>
+  <h1>联合贷放款回调</h1>
+  <p>UC-LCP-037@1 · 演练数据 · 申请总额 ¥120,000 · 资金方 A 和 B 各 ¥60,000</p>
+  <section aria-label="放款汇总">
+    <div class="numbers" aria-live="polite">
+      <div>成功金额<br><strong id="amount">¥0</strong></div>
+      <div>已发通知<br><strong id="notices">0</strong></div>
+      <div>申请状态<br><strong id="status">待放款</strong></div>
+    </div>
+    <p id="rule"></p>
+  </section>
+  <section aria-label="回调操作">
+    <h2>回调复演</h2>
+    <button type="button" data-step="0">A 首次成功</button>
+    <button type="button" data-step="1" disabled>A 重复成功</button>
+    <button type="button" data-step="2" disabled>B 首次成功</button>
+    <button type="button" id="reset">重置</button>
+    <table>
+      <thead><tr><th>事件</th><th>处理结果</th><th>成功金额</th><th>累计通知</th></tr></thead>
+      <tbody id="events"></tbody>
+    </table>
+  </section>
+</main>
+<script>
+  const partial = new URLSearchParams(location.search).get('rule') !== 'final_notice_only';
+  const amount = document.getElementById('amount');
+  const notices = document.getElementById('notices');
+  const status = document.getElementById('status');
+  const rows = document.getElementById('events');
+  const buttons = Array.from(document.querySelectorAll('[data-step]'));
+  const labels = ['A 首次成功', 'A 重复成功', 'B 首次成功'];
+  const paid = new Set();
+  const currency = new Intl.NumberFormat('zh-CN', {style:'currency', currency:'CNY', maximumFractionDigits:0});
+  let next = 0;
+  let count = 0;
+  document.getElementById('rule').textContent = partial ? '通知口径：每笔首次成功时通知' : '通知口径：全部完成时通知';
+  for (const [index, button] of buttons.entries()) button.addEventListener('click', () => {
+    if (next !== index) return;
+    const lender = index < 2 ? 'A' : 'B';
+    const duplicate = paid.has(lender);
+    if (!duplicate) {
+      paid.add(lender);
+      if (partial || paid.size === 2) count += 1;
+    }
+    amount.textContent = currency.format(paid.size * 60000);
+    notices.textContent = count;
+    status.textContent = paid.size === 2 ? '全部成功' : '部分成功';
+    const row = rows.insertRow();
+    for (const value of [labels[index], duplicate ? '已去重' : '已入账', amount.textContent, count]) {
+      row.insertCell().textContent = value;
+    }
+    next += 1;
+    for (const [step, control] of buttons.entries()) control.disabled = step !== next;
+  });
+  document.getElementById('reset').addEventListener('click', () => {
+    paid.clear();
+    next = 0;
+    count = 0;
+    rows.replaceChildren();
+    amount.textContent = currency.format(0);
+    notices.textContent = '0';
+    status.textContent = '待放款';
+    for (const [step, control] of buttons.entries()) control.disabled = step !== 0;
+  });
+</script>
+</body>
+</html>

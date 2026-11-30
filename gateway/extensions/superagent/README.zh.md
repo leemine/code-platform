@@ -1,6 +1,6 @@
 # SuperAgent 原界面插件
 
-插件由 code-platform Gateway 装载。用户在 WorkSwarm 的 Workbench 提交显式工单，平台无工具 Router 产生接单、忽略或关联决定。插件复用固定提交的 SuperAgent Core 和策略，并以 SQLite 保存工单、执行请求与会话关联。Worker 通过平台现有 OpenCode 执行，运行无需 DSH。
+插件由 code-platform Gateway 装载。用户在 WorkSwarm 的 Workbench 提交显式工单，平台无工具 Router 产生接单、忽略或关联决定。插件复用固定提交的 SuperAgent Core 和策略，并以 SQLite 保存工单、执行请求与会话关联。常规 Worker 默认通过平台现有 OpenCode 执行，运行无需 DSH。
 
 构建运行产物后随平台 wheel 安装，按英文说明在隔离 Gateway 配置中启用。试点配置必须绑定已登记的 Code 项目、平台账号和 OpenCode 兼容模型。安装时需要现有平台 Native 能力供声明式 Router 使用。
 
@@ -9,3 +9,20 @@
 WorkSwarm 侧栏提供 **SuperAgent** 原管理面板和 **Workbench**。在 Workbench 发首条消息后，选择原话题继续输入，或打开绑定的 WorkSwarm 会话追问。两条入口沿用已有 Ticket、平台 Session 和 OpenCode 会话。OpenCode 工具许可在 WorkSwarm 的原生审批卡提交，Workbench 的业务裁定用于 Worker 报告提出的业务问题。临时工单页仅在配置 `superagent.acceptance_page: true` 时出现。
 
 原管理面板展示 WorkSwarm 的来源、线程、Router 决定和工单信息。部署配置只读，原宿主的配置写入、持久 Router 主会话和主动触发留待后续。Workbench 的内置目录来自原型快照，版本正文和用例在接单时固化。所有原始界面输入均按 `frontend/vendor/SOURCE.json` 核验。
+
+## 协作室联验入口
+
+- 主会话的「专家协作」初始留空，直接发送继续走既有 Router。选择历史话题和已配置专家即可提交同票协助。其他专家使用关联执行会话，回执回到原话题，主会话入口仍可打开原平台 Session。点名专家和 Native Team 沿用平台权限流程。
+- `superagent.expert_skills` 将 Workbench 专家 ID 映射到已安装的 Skill 名称。联合贷演练使用 `w-usecase`、`w-proto`、`w-data`、`w-review`。点击「指派 Team」从新话题启动 Native Team。管理员启用 `native_team: true`，默认 `team_provider` 为 `harness`。
+- 配置 `superagent.group_experts` 可从新话题新建原生 Team 协作会话。值包含已安装的 `definition_id`、`kind`、`member_name`，可选 `display_name`。从群成员列表点名，邀请、投递和回执由原生 GroupService 提供。
+- 在「创建联合贷协作室」添加已授权账号，设置业务裁定人。选择通知口径后提交 WB-101 至 WB-104。WB-101 验收后开放 WB-102 和 WB-103，两者验收后开放 WB-104。最后一次人工确认固定归档版本。Watchdog 下方的「需求原型」可点击复演三次回调，金额和通知为演练数据。
+
+### Code 项目和云端容器
+
+Workbench 使用实例配置中的 `superagent.project_id` 指向已登记的 Code 项目。工单创建会话后校验宿主返回的项目 ID、绝对目录和 `workMode: code`，再绑定会话和派发。界面沿用 WorkSwarm 的 Code 工作模式和原生会话导航。
+
+部署启用 CloudWorkspace 时，Web 入口调用 `environment/ensure`。账号工作区由 `EnvironmentStore.prepare` 准备，`CloudInstancePolicy.plan` 生成 `/data` 挂载和镜像启动参数，AgentOS Router 调用 YuanRong 创建或复用账号运行实例。Git 项目准备走已有的 `project.environment.prepare`。云端后台操作使用已认证账号的内存上下文，派发前复核账号，重新登录后可继续先前仍排队的操作。
+
+Team 的正式复审沿用 WorkSwarm 原生调度。试点实例开启 `modes.team.jiuwen_team.enable_task_verification: true` 后，设置 `superagent.team_dispatch_mode: scheduled` 可让新派发的 Native Team 工单使用 scheduled 调度。调度模式随新工单记录，已有工单沿用自己的会话配置。
+
+在原生群点名专家时，Workbench 按本轮专家的 `group_send_message` 调用和原生群历史校验回复。工单保存公开正文和原生消息 ID。阅览「Team 原生回执」可核对群历史。

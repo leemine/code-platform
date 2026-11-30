@@ -207,3 +207,156 @@ test('a Workbench business ruling binds to the current report and deduplicates',
     await rm(home, { recursive: true, force: true });
   }
 });
+
+const profile = id => ({ mode: 'single', expert: { id, version: 'v1', instructions: 'Review the scoped example', skills: ['test-skill'] } });
+const topic = (id, execution) => ({ ...request(id, 'Check callback'), topic_id: 'loan', execution });
+
+test('explicit expert assistance returns to the historical topic without changing the primary binding', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'superagent-assist-'));
+  const side = await open(join(home, 'state.sqlite'));
+  const c = side.call;
+  try {
+    const primary = await c('workbench_message', topic('one', profile('usecase')));
+    assert.equal(await c('claim', { kind: 'worker', authorized_owners: ['bob'] }), null);
+    const protectedClaim = await c('claim', { kind: 'worker', authorized_owners: ['alice'] });
+    await c('defer', { operation_id: protectedClaim.id });
+    assert.equal(await c('claim', { kind: 'worker', authorized_owners: [] }), null);
+    const work = await c('claim', { kind: 'worker', authorized_owners: ['alice'] });
+    assert.equal(work.id, protectedClaim.id);
+    assert.equal(work.execution.expert.id, 'usecase');
+    await c('bound', { operation_id: work.id, session_id: 'primary', project_dir: home });
+    await c('report', { operation_id: work.id, report: { state: 'ready', summary: 'Original use case' } });
+    const follow = { ...topic('two', profile('review')), is_follow: true };
+    const accepted = await c('workbench_message', follow);
+    assert.equal(accepted.ticket.id, primary.ticket.id);
+    assert.equal((await c('workbench_message', follow)).id, accepted.id);
+    const assist = await c('claim', { kind: 'worker' });
+    assert.equal(assist.kind, 'assist');
+    assert.equal(assist.execution.expert.id, 'review');
+    assert.equal(assist.session_id, undefined);
+    await c('bound', { operation_id: assist.id, session_id: 'assist', project_dir: home });
+    await c('report', { operation_id: assist.id, report: { state: 'ready', summary: 'Additional check' } });
+    const [room] = await c('workbench_topics', { owner: 'alice', topic_id: 'loan' });
+    assert.equal(room.ticket.session_id, 'primary');
+    assert.equal(room.ticket.report.summary, 'Original use case');
+    assert.deepEqual(room.reports.map(report => report.expertId), ['usecase', 'review']);
+    assert.equal(await c('claim', { kind: 'route' }), null);
+    assert.equal(await c('claim', { kind: 'worker' }), null);
+  } finally {
+    await side.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('four room tickets obey accepted prerequisites and share pinned versions with an authorized decider', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'superagent-room-'));
+  const side = await open(join(home, 'state.sqlite'));
+  const c = side.call;
+  try {
+    const { id } = await c('workbench_room_create', { owner: 'alice', operation_id: 'room-one', title: 'Loan', project: 'loan-code' });
+    const alice = { owner: 'alice', room_id: id };
+    const bob = { owner: 'bob', room_id: id };
+    await assert.rejects(c('workbench_room', bob), /NOT_FOUND/);
+    await c('workbench_room_members', { ...alice, member: { id: 'bob', role: 'member' } });
+    await c('workbench_room_message', { ...bob, operation_id: 'note', text: 'Clarify callback rules' });
+    await c('workbench_room_message', { ...bob, operation_id: 'note', text: 'Clarify callback rules' });
+    await assert.rejects(c('workbench_room_decide', { ...bob, choice: 'partial_notice' }), /FORBIDDEN/);
+    await c('workbench_room_members', { ...alice, member: { id: 'bob', role: 'decider' } });
+    await c('workbench_room_decide', { ...bob, choice: 'partial_notice' });
+    const evidence = { citation: { useCaseId: 'UC-LCP-037', revisionId: 'r1' }, content: 'Synthetic loan facts' };
+    const drafts = ['Use case', 'Prototype', 'Design', 'Acceptance'].map(title => ({
+      title, text: 'Check the synthetic loan', evidence, execution: profile('loan-skill'),
+    }));
+    const tickets = await c('workbench_room_split', { ...alice, drafts });
+    assert.deepEqual((await c('workbench_room_split', { ...alice, drafts })).map(item => item.ticketId),
+      tickets.map(item => item.ticketId));
+    const claim = () => c('claim', { kind: 'worker' });
+    const read = () => c('workbench_room', bob);
+    const report = async op => {
+      await c('bound', { operation_id: op.id, session_id: 'session-' + op.ticketId, project_dir: home });
+      await c('report', { operation_id: op.id, report: { state: 'ready', summary: op.title } });
+    };
+    const accept = async (i, versions) => c('workbench_room_accept', {
+      ...bob, ticket_id: tickets[i].ticketId, version: versions[i].report.at,
+    });
+    const first = await claim();
+    assert.equal(first.ticketId, tickets[0].ticketId);
+    assert.equal(first.reference, evidence.content);
+    assert.equal(await claim(), null);
+    await report(first);
+    assert.equal(await claim(), null);
+    await accept(0, (await read()).tickets);
+    const parallel = [await claim(), await claim()];
+    assert.deepEqual(parallel.map(op => op.ticketId), tickets.slice(1, 3).map(ticket => ticket.ticketId));
+    assert.equal(parallel[0].prerequisites[0].summary, 'Use case');
+    await report(parallel[0]);
+    await accept(1, (await read()).tickets);
+    assert.equal(await claim(), null);
+    await report(parallel[1]);
+    await accept(2, (await read()).tickets);
+    const final = await claim();
+    assert.equal(final.ticketId, tickets[3].ticketId);
+    assert.deepEqual(final.prerequisites.map(item => item.summary), ['Prototype', 'Design']);
+    await report(final);
+    await assert.rejects(c('workbench_room_accept', { ...bob, ticket_id: final.ticketId, version: 'stale' }), /STALE_INTERACTION/);
+    await accept(3, (await read()).tickets);
+    assert.equal((await read()).archived.by, 'bob');
+    const [archive] = await c('workbench_room_archives', bob);
+    assert.equal(archive.sections[0].ticketId, tickets[0].ticketId);
+    assert.equal(archive.sections[3].body, 'Acceptance');
+    assert.equal((await read()).messages.length, 1);
+    await c('workbench_room_members', { ...alice, member: { id: 'bob' } });
+    await assert.rejects(read(), /NOT_FOUND/);
+    assert.deepEqual(await c('workbench_room_archives', { owner: 'bob' }), []);
+  } finally {
+    await side.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('Team first assignment and native group mentions keep ownership and Ticket identity', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'superagent-team-'));
+  const side = await open(join(home, 'state.sqlite'));
+  const c = side.call;
+  try {
+    const origin = await c('workbench_message', topic('initial', { mode: 'team', group: true }));
+    assert.equal(await c('claim', { kind: 'route' }), null);
+    const work = await c('claim', { kind: 'worker' });
+    assert.deepEqual(work.execution, { mode: 'team', group: true });
+    await c('bound', { operation_id: work.id, session_id: 'native-team-group', project_dir: home });
+    await c('team_task', { operation_id: work.id, task: { task_id: 'native-task', assignee: 'reviewer', status: 'in_progress' } });
+    await c('report', { operation_id: work.id, report: { state: 'ready', summary: 'Native team summary' } });
+    const [room] = await c('workbench_topics', { owner: 'alice', topic_id: 'loan' });
+    assert.equal(room.ticket.id, origin.ticket.id);
+    assert.equal(room.ticket.teamTasks['native-task'].assignee, 'reviewer');
+    await assert.rejects(c('workbench_message', { ...topic('second'), owner: 'bob', is_follow: true, mention: 'reviewer' }), /NOT_FOUND/);
+    await c('workbench_message', { ...topic('second'), is_follow: true, mention: 'reviewer' });
+    await c('workbench_message', { ...topic('third'), is_follow: true, mention: 'other' });
+    const claimDelivery = async () => {
+      let next = await c('claim', { kind: 'worker' });
+      assert.ok(next);
+      if (next.kind === 'start') {
+        await c('started_with_inputs', { operation_id: next.id });
+        next = await c('claim', { kind: 'worker' });
+      }
+      assert.equal(next.kind, 'deliver');
+      assert.equal(next.session_id, 'native-team-group');
+      assert.equal(next.inputs.length, 1);
+      return next;
+    };
+    const review = await claimDelivery();
+    assert.equal(review.inputs[0].mention, 'reviewer');
+    await c('delivered', { operation_id: review.id });
+    await assert.rejects(c('report', { operation_id: review.id, report: { state: 'ready', summary: 'Wrong sender' },
+      group_reply: { sender: 'other', messageId: 'native-reply' } }), /CONFLICT/);
+    await c('report', { operation_id: review.id, report: { state: 'ready', summary: 'Review receipt' },
+      group_reply: { sender: 'reviewer', messageId: 'native-reply' } });
+    const [updated] = await c('workbench_topics', { owner: 'alice', topic_id: 'loan' });
+    assert.deepEqual(updated.reports.at(-1).groupReply, { sender: 'reviewer', messageId: 'native-reply' });
+    const other = await claimDelivery();
+    assert.equal(other.inputs[0].mention, 'other');
+  } finally {
+    await side.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
