@@ -4,13 +4,13 @@ import { latestAssignment, type Decision, type OutboundMessage, type Repositorie
 
 interface Operation {
   id: string
-  kind: 'route' | 'start' | 'deliver' | 'stop'
+  kind: 'route' | 'start' | 'deliver' | 'assist' | 'stop'
   triggerId?: string
   evalId?: string
   ticketId?: string
   assignmentId?: string
   inputIds?: string[]
-  report?: { state: string, summary: string, at: string }
+  report?: { state: string, summary: string, at: string, groupReply?: { messageId: string, sender: string } }
   state: 'queued' | 'claimed' | 'uncertain' | 'done'
 }
 

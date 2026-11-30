@@ -4,6 +4,7 @@ import { managementView } from './management.ts'
 import { Engine, key, latestAssignment, ticketStage, type Ticket, type Trigger, type WorkerReport }
   from './vendor/superagent/src/core/index.ts'
 import { SettingsSchema, settingsPolicy } from './vendor/superagent/src/policy.ts'
+import { WorkbenchRooms } from './workbench-rooms.ts'
 import { Store, type Operation } from './sqlite.ts'
 
 const source = 'superagent-web'
@@ -19,8 +20,14 @@ const Decision = z.discriminatedUnion('action', [
 const Report = z.object({ state: z.enum(['ready', 'blocked', 'failed']), summary: Text,
   question: z.string().trim().min(1).max(1000).optional() }).strict()
 type Args = Record<string, unknown>
+const Expert = z.object({
+  id: Identifier, version: Identifier, instructions: Text, skills: z.array(Identifier).min(1).max(16),
+}).strict()
+const Execution = z.object({ mode: z.enum(['single', 'team']), expert: Expert.optional(),
+  dispatchMode: z.enum(['autonomous', 'scheduled']).optional(), group: z.literal(true).optional() }).strict()
+type Execution = z.infer<typeof Execution>
 type RequestRecord = { owner: string, triggerId: string, ticketId?: string, digest: string,
-  explicitFollow?: boolean, topicId?: string, citation?: unknown }
+  explicitFollow?: boolean, topicId?: string, citation?: unknown, execution?: Execution, mention?: string }
 type Topic = { owner: string, triggerId: string }
 const Evidence = z.object({ citation: z.unknown(), content: z.string().max(8000) }).strict()
 type Binding = { session_id: string, project_dir: string, owner: string }
@@ -31,6 +38,7 @@ class Refusal extends Error {
 
 const store = new Store(process.argv[2]!)
 const scope = { scope: () => ({ listened: true as const, observed: false }) }
+const projectRooms = new WorkbenchRooms(store, code => { throw new Refusal(code) })
 let members: string[] = []
 let configured = false
 
@@ -52,9 +60,7 @@ const engine = new Engine({
         ticketId: ticket.id, assignmentId: assignment.id })
     },
     deliver(ticket, assignment) {
-      const ids = [...ticket.undelivered]
-      if (ids.length) store.queue({ id: key('deliver', assignment.id, ...ids), kind: 'deliver',
-        ticketId: ticket.id, assignmentId: assignment.id, inputIds: ids })
+      queueDelivery(ticket, assignment.id)
     },
     stop(ticket, assignment) {
       if (ticket.ended?.by !== 'human') return
@@ -66,6 +72,15 @@ const engine = new Engine({
     ...ticket, execution: { name: ticket.id, directory: '', assignment: decision.note ?? decision.title },
   }),
 })
+
+function queueDelivery(ticket: Ticket, assignmentId: string) {
+  const origin = store.get<RequestRecord>('request', ticket.origin.triggerId)
+  const triggerIds = new Set(ticket.inputs.filter(input => input.kind === 'trigger').map(input => input.id))
+  const waiting = ticket.undelivered.filter(id => triggerIds.has(id))
+  const ids = origin?.execution?.group ? waiting.slice(0, 1) : waiting
+  if (ids.length) store.queue({ id: key('deliver', assignmentId, ...ids), kind: 'deliver',
+    ticketId: ticket.id, assignmentId, inputIds: ids })
+}
 
 function user(value: unknown): string {
   const owner = Identifier.parse(value)
@@ -87,12 +102,18 @@ function projection(ticket: Ticket) {
   const operations = ticketOperations(ticket.id)
   const binding = store.get<Binding>('binding', ticket.id)
   const stop = operations.findLast(operation => operation.kind === 'stop')
+  const execution = store.get<RequestRecord>('request', ticket.origin.triggerId)?.execution
   return {
     id: ticket.id, title: ticket.title, stage: ticketStage(ticket), outcome: ticket.ended?.outcome,
     assignments: ticket.assignments, attention: ticket.attention, session_id: binding?.session_id,
     report: latestAssignment(ticket)?.report, ended: ticket.ended,
     uncertain: operations.some(operation => operation.state === 'uncertain'),
     stop: stop?.state,
+    executionMode: execution?.mode ?? 'single',
+    group: execution?.group,
+    expertId: execution?.expert?.id,
+    expertVersion: execution?.expert?.version,
+    teamTasks: store.get('ticket_team_tasks', ticket.id),
   }
 }
 
@@ -120,7 +141,11 @@ function receive(params: Args, follow: boolean) {
   const topicId = Identifier.optional().parse(params.topic_id)
   const evidence = Evidence.optional().parse(params.evidence)
   const ruling = Identifier.optional().parse(params.attention_id)
-  const digest = topicId || evidence || ruling
+  const execution = Execution.optional().parse(params.execution)
+  const mention = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).optional().parse(params.mention)
+  const digest = execution || mention
+    ? key('payload', ticketId ?? '', text, topicId ?? '', JSON.stringify(evidence ?? null), ruling ?? '', JSON.stringify(execution ?? null), mention ?? '')
+    : topicId || evidence || ruling
     ? key('payload', ticketId ?? '', text, topicId ?? '', JSON.stringify(evidence ?? null), ruling ?? '')
     : key('payload', ticketId ?? '', text)
   const prior = store.get<RequestRecord>('request', triggerId)
@@ -137,24 +162,47 @@ function receive(params: Args, follow: boolean) {
     if (store.get('ruling', ruling)) throw new Refusal('STALE_INTERACTION')
     store.put('ruling', ruling, { ticketId, triggerId, choice: params.choice })
   }
+  const originExecution = ticket && store.get<RequestRecord>('request', ticket.origin.triggerId)?.execution
+  if (mention && !originExecution?.group) throw new Refusal('CONFLICT')
+  const assistance = Boolean(ticket && execution?.expert
+    && (originExecution?.expert?.id !== execution.expert.id || originExecution?.expert?.version !== execution.expert.version))
+  if (follow && execution?.mode === 'team') throw new Refusal('CONFLICT')
   // Explicit follow-ups use a private Core thread dedicated to this Ticket.
   // The first input attaches it before evaluation. Later inputs fan out only to it.
-  const thread = ticket ? key('worker-thread', owner, ticket.id) : triggerId
+  const thread = ticket && !assistance ? key('worker-thread', owner, ticket.id) : triggerId
   const trigger: Trigger = {
     id: triggerId, source, threads: [{ source, id: thread }], actor: { source, id: owner },
     human: true, addressed: 'direct', text, at: new Date().toISOString(),
     channel: { source, thread, address: { messageId: triggerId } }, meta: {},
   }
   const record = { owner, triggerId, ticketId, digest, explicitFollow: follow,
-    topicId, citation: evidence?.citation }
+    topicId, citation: evidence?.citation, execution, mention }
   store.put('request', triggerId, record)
   if (evidence) store.put('reference', triggerId, evidence.content)
+  if (ticket && assistance) {
+    store.triggers.save(trigger)
+    store.queue({ id: key('assist', triggerId), kind: 'assist', ticketId: ticket.id, triggerId })
+    return requestProjection(record)
+  }
   engine.receive(trigger)
   if (ticket) {
     if (!store.triggers.disposition(triggerId)?.fanout.includes(ticket.id)) {
       engine.attach(ticket.id, triggerId)
     }
-  } else engine.evaluateDue()
+  } else {
+    engine.evaluateDue()
+    if (execution) {
+      const candidate = engine.candidate(triggerId)
+      if (!candidate) throw new Refusal('ROUTE_REJECTED')
+      const title = text.split('\n')[0]!.slice(0, 140)
+      const result = engine.decide(triggerId, { kind: 'accept', evalId: candidate.evalId,
+        title, scope: title, reason: { code: 'explicitRouted' }, note: text })
+      if (!result.ticketId) throw new Refusal('ROUTE_REJECTED')
+      store.put('request', triggerId, { ...record, ticketId: result.ticketId })
+      store.put('router_decision', triggerId, { action: 'accept', reason: 'Explicit Workbench dispatch' })
+      return requestProjection({ ...record, ticketId: result.ticketId })
+    }
+  }
   return requestProjection(record)
 }
 
@@ -164,22 +212,22 @@ function settle(operation: Operation, state: Operation['state'] = 'done') {
 
 function activeTicket(operation: Operation) {
   const ticket = store.tickets.get(operation.ticketId ?? '')
+  if (operation.kind === 'assist') return ticket?.ended?.by === 'human' ? undefined : ticket
   return ticket && !ticket.ended && latestAssignment(ticket)?.id === operation.assignmentId ? ticket : undefined
 }
 
-function claim(kind: string) {
+function claim(kind: string, authorizedOwners?: Set<string>) {
   if (kind === 'route') engine.evaluateDue()
   const all = store.list<Operation>('operation')
-  if (kind === 'worker' && all.some(operation => ['start', 'deliver'].includes(operation.kind)
-      && ['claimed', 'uncertain'].includes(operation.state))) return null
   for (const operation of all) {
-    const matches = kind === 'worker' ? ['start', 'deliver'].includes(operation.kind) : operation.kind === kind
+    const matches = kind === 'worker' ? ['start', 'deliver', 'assist'].includes(operation.kind) : operation.kind === kind
     if (!matches || operation.state !== 'queued') continue
     if (kind === 'route') {
       const candidate = engine.candidate(operation.triggerId!)
       if (!candidate || operation.evalId !== candidate.evalId) { settle(operation); continue }
       const trigger = store.triggers.get(operation.triggerId!)!
       if (!members.includes(trigger.actor.id)) { settle(operation); continue }
+      if (authorizedOwners && !authorizedOwners.has(trigger.actor.id)) continue
       if (store.get<RequestRecord>('request', trigger.id)?.explicitFollow) {
         engine.decide(trigger.id, { kind: 'ignore', evalId: candidate.evalId,
           reason: 'Explicit follow-up stays with its original Ticket' })
@@ -194,9 +242,15 @@ function claim(kind: string) {
     }
     const ticket = kind === 'stop' ? store.tickets.get(operation.ticketId!) : activeTicket(operation)
     if (!ticket) { settle(operation); continue }
-    const binding = store.get<Binding>('binding', ticket.id)
+    if (operation.kind === 'start' && !projectRooms.canDispatch(ticket.id)) continue
+    const binding = store.get<Binding>(operation.kind === 'assist' ? 'assist_binding' : 'binding',
+      operation.kind === 'assist' ? operation.id : ticket.id)
     const owner = ticket.mandate.actor.id
+    if (authorizedOwners && !authorizedOwners.has(owner)) continue
+    const execution = store.get<RequestRecord>('request', operation.triggerId ?? ticket.origin.triggerId)?.execution
     if (kind === 'stop') {
+      if (all.some(item => item.ticketId === ticket.id && item.kind === 'assist' && item.state === 'claimed'
+          && !store.get('assist_binding', item.id))) continue
       if (!binding) {
         const start = all.find(item => item.ticketId === ticket.id && item.kind === 'start'
           && ['claimed', 'uncertain'].includes(item.state))
@@ -204,20 +258,34 @@ function claim(kind: string) {
         if (start) continue
       }
       settle(operation, 'claimed')
-      return { ...operation, owner, session_id: binding?.session_id }
+      const assistance = all.filter(item => item.ticketId === ticket.id && item.kind === 'assist' && item.state === 'claimed')
+        .flatMap(item => {
+          const associated = store.get<Binding>('assist_binding', item.id)
+          return associated ? [{ id: item.id, session_id: associated.session_id }] : []
+        })
+      return { ...operation, owner, execution, assistance, session_id: binding?.session_id }
     }
+    if (all.some(item => item.ticketId === ticket.id && item.id !== operation.id
+      && ['start', 'deliver', 'assist'].includes(item.kind) && ['claimed', 'uncertain'].includes(item.state))) continue
     if (!members.includes(owner)) { settle(operation, 'uncertain'); return null }
-    const origin = store.triggers.get(ticket.origin.triggerId)
+    const origin = store.triggers.get(operation.triggerId ?? ticket.origin.triggerId)
+    const original = operation.kind === 'assist' ? store.triggers.get(ticket.origin.triggerId) : undefined
     const inputIds = (operation.inputIds ?? []).filter(id => ticket.undelivered.includes(id))
     const inputs = ticket.inputs.flatMap(input => inputIds.includes(input.id) && input.kind === 'trigger'
-      ? [{ text: store.triggers.get(input.triggerId)?.text ?? '', note: input.note, reference: store.get<string>('reference', input.triggerId) }] : [])
+      ? [{ text: store.triggers.get(input.triggerId)?.text ?? '', note: input.note, reference: store.get<string>('reference', input.triggerId), mention: store.get<RequestRecord>('request', input.triggerId)?.mention }] : [])
     if (operation.kind === 'deliver' && (!binding || inputs.length === 0)) { settle(operation); continue }
     settle(operation, 'claimed')
     return {
       ...operation, inputIds, owner, session_id: binding?.session_id, project_dir: binding?.project_dir,
+      execution,
       title: ticket.title,
-      instruction: ticket.execution?.assignment, original: origin?.text,
+      instruction: operation.kind === 'assist' ? 'Provide scoped expert assistance for the existing Ticket.' : ticket.execution?.assignment, original: origin?.text,
       reference: origin && store.get<string>('reference', origin.id), inputs,
+      prerequisites: operation.kind === 'start' ? projectRooms.prerequisites(ticket.id) : [],
+      assistanceContext: original && {
+        ticketId: ticket.id, objective: original.text, reference: store.get('reference', original.id),
+        result: latestAssignment(ticket)?.report,
+      },
     }
   }
   return null
@@ -250,9 +318,11 @@ function topics(owner: string, topicId?: string) {
         && topicsTriggers.has(input.triggerId)).map(input => input.id) ?? []
       const reports = ticket ? ticketOperations(ticket.id).flatMap(operation => {
         if (!operation.report) return []
-        const matches = operation.kind === 'start' ? topicsTriggers.has(ticket.origin.triggerId)
+        const matches = operation.kind === 'assist' ? topicsTriggers.has(operation.triggerId!)
+          : operation.kind === 'start' ? topicsTriggers.has(ticket.origin.triggerId)
           : operation.inputIds?.some(id => relatedInputs.includes(id))
-        return matches ? [{ id: operation.id, ...operation.report }] : []
+        const expertId = store.get<RequestRecord>('request', operation.triggerId ?? ticket.origin.triggerId)?.execution?.expert?.id
+        return matches ? [{ id: operation.id, ...operation.report, expertId }] : []
       }) : []
       return [{ id: root.topicId, messages, reports, ticket: route.ticket, route: route.route,
         status: route.status, citation: root.citation,
@@ -268,7 +338,7 @@ function workbenchMessage(params: Args) {
     if (!known) throw new Refusal('NOT_FOUND')
     const root = store.get<RequestRecord>('request', known.triggerId)!
     const ticket = requestProjection(root).ticket
-    if (!ticket?.session_id) throw new Refusal('CONFLICT')
+    if (!ticket) throw new Refusal('CONFLICT')
     return receive({ ...params, ticket_id: ticket.id }, true)
   }
   const result = receive(params, false)
@@ -293,6 +363,9 @@ function dispatch(method: string, params: Args) {
   if (method === 'submit' || method === 'follow') return receive(params, method === 'follow')
   if (method === 'managed_session') {
     return projection(boundTicket(Identifier.parse(params.session_id), user(params.owner)))
+  }
+  if (method === 'workbench_rooms' || method === 'workbench_room' || method.startsWith('workbench_room_')) {
+    return projectRooms.dispatch(method, params, user(params.owner), members, workbenchMessage)
   }
   if (method === 'workbench_message') return workbenchMessage(params)
   if (method === 'workbench_ruling') {
@@ -321,14 +394,18 @@ function dispatch(method: string, params: Args) {
     }
     return projection(ownedTicket(ticket.id, ticket.mandate.actor.id))
   }
-  if (method === 'claim') return claim(z.enum(['route', 'worker', 'stop']).parse(params.kind))
+  if (method === 'claim') {
+    const owners = z.array(Identifier).optional().parse(params.authorized_owners)
+    return claim(z.enum(['route', 'worker', 'stop']).parse(params.kind), owners && new Set(owners))
+  }
   const operation = store.get<Operation>('operation', Identifier.parse(params.operation_id))
   if (!operation || operation.state !== 'claimed') throw new Refusal('STALE_OPERATION')
+  if (method === 'defer') { settle(operation, 'queued'); return null }
   if (method === 'uncertain') { settle(operation, 'uncertain'); return null }
   if (method === 'stopped' && operation.kind === 'stop') {
     settle(operation)
     for (const old of ticketOperations(operation.ticketId!)) {
-      if (['start', 'deliver'].includes(old.kind) && old.state !== 'done') settle(old)
+      if (['start', 'deliver', 'assist'].includes(old.kind) && old.state !== 'done') settle(old)
     }
     return null
   }
@@ -358,7 +435,7 @@ function dispatch(method: string, params: Args) {
     return null
   }
   const ticket = activeTicket(operation)
-  if (method === 'dispatchable' && ['start', 'deliver'].includes(operation.kind)) {
+  if (method === 'dispatchable' && ['start', 'deliver', 'assist'].includes(operation.kind)) {
     if (!ticket) settle(operation)
     return Boolean(ticket)
   }
@@ -378,7 +455,30 @@ function dispatch(method: string, params: Args) {
     if (ticket) engine.assignmentStarted(ticket.id, operation.assignmentId!)
     return Boolean(ticket)
   }
+  if (method === 'bound' && operation.kind === 'assist') {
+    const sessionId = Identifier.parse(params.session_id)
+    const projectDir = z.string().min(1).max(4096).parse(params.project_dir)
+    if (store.get('session_ticket', sessionId)) throw new Refusal('SESSION_CONFLICT')
+    store.put('session_ticket', sessionId, operation.ticketId!)
+    store.put('assist_binding', operation.id, { session_id: sessionId, project_dir: projectDir, owner: ticket?.mandate.actor.id })
+    return Boolean(ticket)
+  }
   if (!ticket) { settle(operation); return null }
+  if (method === 'team_task') {
+    const binding = store.get<Binding>('binding', ticket.id)
+    const execution = store.get<RequestRecord>('request', ticket.origin.triggerId)?.execution
+    if (!binding || execution?.mode !== 'team') throw new Refusal('CONFLICT')
+    const task = z.object({ task_id: Identifier, assignee: Identifier, status: Identifier }).strict().parse(params.task)
+    const tasks = store.get<Record<string, typeof task>>('ticket_team_tasks', ticket.id) ?? {}
+    store.put('ticket_team_tasks', ticket.id, { ...tasks, [task.task_id]: task })
+    return null
+  }
+  if (operation.kind === 'assist' && method === 'report') {
+    const report = Report.parse(params.report)
+    store.put('operation', operation.id, { ...operation, state: 'done',
+      report: { state: report.state, summary: report.summary, at: new Date().toISOString() } })
+    return null
+  }
   const assignmentId = operation.assignmentId!
   if (method === 'delivered' && operation.kind === 'deliver') {
     engine.inputsDelivered(ticket.id, assignmentId, operation.inputIds ?? [])
@@ -386,25 +486,37 @@ function dispatch(method: string, params: Args) {
     return null
   }
   if (method === 'waiting') {
+    if (operation.kind === 'assist') return null
     engine.report(ticket.id, { state: 'progress', summary: 'Waiting for the platform interaction',
       question: z.string().min(1).max(1000).parse(params.question) })
     return null
   }
   if (method === 'report') {
     const report: WorkerReport = Report.parse(params.report)
+    const groupReply = z.object({ messageId: Identifier, sender: Identifier }).strict().optional().parse(params.group_reply)
+    if (groupReply) {
+      const root = store.get<RequestRecord>('request', ticket.origin.triggerId)
+      const matchesMention = ticket.inputs.some(input => input.kind === 'trigger' && operation.inputIds?.includes(input.id)
+        && store.get<RequestRecord>('request', input.triggerId)?.mention === groupReply.sender)
+      if (!root?.execution?.group || !matchesMention || report.state !== 'ready') throw new Refusal('CONFLICT')
+    }
     engine.turnEnded(ticket.id, assignmentId)
     // A newer input queued during this turn still belongs to this Ticket.
-    const next = report.state === 'ready' && ticket.undelivered.length
+    const pending = ticket.inputs.some(input => input.kind === 'trigger' && ticket.undelivered.includes(input.id))
+    const next = report.state === 'ready' && pending
       ? { state: 'waiting' as const, summary: report.summary }
       : report
     const updated = engine.report(ticket.id, next)
+    if (!updated.ended && pending) queueDelivery(updated, assignmentId)
     const final = updated.assignments.find(assignment => assignment.id === assignmentId)?.report
     store.put('operation', operation.id, { ...operation, state: 'done',
-      report: final && { state: report.state, summary: report.summary, at: final.at } })
+      report: final && { state: report.state, summary: report.summary, at: final.at, groupReply } })
     return null
   }
   if (method === 'started_with_inputs' && operation.kind === 'start') {
     engine.assignmentStarted(ticket.id, assignmentId)
+    const updated = store.tickets.get(ticket.id)
+    if (updated) queueDelivery(updated, assignmentId)
     settle(operation)
     return null
   }

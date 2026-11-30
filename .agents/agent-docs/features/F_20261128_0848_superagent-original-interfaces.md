@@ -23,3 +23,13 @@ Workbench 新话题由已有 Router 和 Core 接单，跟进沿用绑定的 Tick
 安装包来源、固定文件核验、Chrome 与真实 OpenCode 证据保存在管理工作区 `artifacts/superagent-original-interfaces-20261128/evidence/REPORT.md`。按 [插件契约](../specs/gateway/S_05_superagent-web-tickets.md) 解释工单、会话和审批的所有权。
 
 [原管理面板](../../../docs/assets/images/superagent-workswarm-panel.png) · [原 Workbench](../../../docs/assets/images/superagent-workswarm-workbench.png) · [原生审批](../../../docs/assets/images/superagent-workswarm-approval.png)
+
+## 协作室扩展
+
+2026-11-30 的候选为主会话增加了可留空的「专家协作」选择。固定 Ticket 关联已选历史话题，独立专家的结果也归入原话题。联合贷试点串起人员授权、人工裁定、前置工单版本和真实原型复演。新工单支持 Native Team 首次派工与独立的原生群协作入口。会话接管暂缓。实现及证据边界见管理工作区的 Workbench 协作室与 SuperAgent 集成任务台账。
+
+[联合贷协作室演练截图](../../../docs/assets/images/superagent-workbench-room.png)
+
+## 原生群回执和正式 Review 复验
+
+2026-12-01 的复测发现，原生群工具已发布业务回复时，原接线可能用成员的模型 final 当作 Workbench 工单回执。定向群回复改为按点名、本轮工具调用及群历史记录查证，保留原生消息 ID。原生 Team 的 scheduled 首派配置进入原工单执行记录。用同一锁定 Core 的真实实例核对了提交、验证通过票和原工单回写。实机证据另存于管理工作区的 Workbench 协作室与 SuperAgent 集成实施记录。

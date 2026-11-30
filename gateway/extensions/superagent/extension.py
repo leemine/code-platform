@@ -48,6 +48,25 @@ class SuperAgentPlugin(ApplicationPluginExtension):
             for member in members
         ):
             raise ValueError("superagent.members must list authenticated project participants")
+        dispatch_mode = self.settings.get("team_dispatch_mode")
+        if dispatch_mode not in (None, "autonomous", "scheduled"):
+            raise ValueError("superagent.team_dispatch_mode must be autonomous or scheduled")
+        skills = self.settings.get("expert_skills", {})
+        if not isinstance(skills, dict) or not all(
+            isinstance(names, list) and 0 < len(names) <= 16
+            and all(isinstance(name, str) and 0 < len(name) <= 160 for name in names)
+            for names in skills.values()
+        ):
+            raise ValueError("superagent.expert_skills must map expert IDs to installed skill names")
+        group_experts = self.settings.get("group_experts", {})
+        if not isinstance(group_experts, dict) or not all(
+            isinstance(member, dict) and set(member) <= {"kind", "definition_id", "member_name", "display_name"}
+            and member.get("kind") in {"expert", "expert_team"}
+            and all(isinstance(member.get(key), str) and 0 < len(member[key]) <= 160
+                    for key in ("definition_id", "member_name"))
+            for member in group_experts.values()
+        ):
+            raise ValueError("superagent.group_experts must map expert IDs to native GroupService members")
         self.api = TicketAPI(self, self.settings.get("public_origin", ""))
 
     def is_enabled(self) -> bool:
@@ -63,6 +82,7 @@ class SuperAgentPlugin(ApplicationPluginExtension):
         self.executor = PlatformExecutor(
             services.require_agent_client(), self.settings["project_id"], self.settings["model_selection"],
             self.settings.get("execution_provider", "opencode-direct"),
+            team_provider=self.settings.get("team_provider", "harness"),
         )
         root = get_root_dir() / "superagent"
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -75,7 +95,7 @@ class SuperAgentPlugin(ApplicationPluginExtension):
         try:
             sidecar = Sidecar(entry, root / "tickets.sqlite", self.settings["members"], node)
             router = RouterAdapter(root / "router", self.settings["router_model"])
-            self.service = TicketService(sidecar, router, self.executor)
+            self.service = TicketService(sidecar, router, self.executor, account_authority=self.account_authority)
             self.service.start()
         except BaseException:
             self.lease.release()

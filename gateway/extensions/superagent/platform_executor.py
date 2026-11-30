@@ -21,11 +21,16 @@ class PlatformExecutionError(RuntimeError):
 
 class PlatformExecutor:
     def __init__(self, agent_client, project_id: str, model_selection: dict[str, str],
-                 execution_provider: str = "opencode-direct"):
+                 execution_provider: str = "opencode-direct", *, team_provider: str = "harness"):
         self.client = agent_client
         self.project_id = project_id
         self.model_selection = dict(model_selection)
         self.execution_provider = execution_provider
+        self.team_provider = team_provider
+
+    def _mode(self, execution):
+        team = (execution or {}).get("mode") == "team"
+        return "team" if team else "code", self.team_provider if team else self.execution_provider
 
     @staticmethod
     def _envelope(method, request_id, user_id, session_id, params, *, stream=False):
@@ -39,30 +44,35 @@ class PlatformExecutor:
             is_stream=stream,
         )
 
-    async def _request(self, method, request_id, user_id, params, session_id=None):
+    async def _request(self, method, request_id, user_id, params, session_id=None, *, timeout=40):
         envelope = self._envelope(method, request_id, user_id, session_id, params)
-        async with asyncio.timeout(40):
+        async with asyncio.timeout(timeout):
             response = await self.client.send_request(envelope)
         payload = response.payload or {}
         if not response.ok or payload.get("success") is False:
             raise PlatformExecutionError(str(payload.get("code") or "PLATFORM_REQUEST_FAILED"))
         return payload
 
-    async def create(self, user_id: str, create_token: str, title: str) -> tuple[str, str]:
+    async def create(self, user_id: str, create_token: str, title: str, *, execution=None) -> tuple[str, str]:
+        mode, provider = self._mode(execution)
+        if (execution or {}).get("group"):
+            return await self._create_group(user_id, create_token, title)
         result = await self._request(
             ReqMethod.SESSION_CREATE,
             f"superagent-create-{create_token}",
             user_id,
             {
                 "project_id": self.project_id,
-                "execution_provider": self.execution_provider,
-                "mode": "code",
+                "execution_provider": provider,
+                "mode": mode,
+                **({"is_swarm": True} if mode == "team" else {}),
                 "work_mode": "code",
                 "persist_session": True,
                 "create_token": create_token,
                 "title": title,
                 "model_selection": self.model_selection,
             },
+            timeout=150,
         )
         session_id = result.get("session_id")
         if not isinstance(session_id, str) or not session_id:
@@ -71,25 +81,76 @@ class PlatformExecutor:
         if result.get("projectId") != self.project_id or not isinstance(project_dir, str) \
                 or not Path(project_dir).is_absolute():
             raise PlatformExecutionError("PROJECT_BINDING_UNCONFIRMED")
+        if result.get("workMode") != "code":
+            raise PlatformExecutionError("CODE_MODE_UNCONFIRMED")
         return session_id, project_dir
 
+    async def _create_group(self, user_id, create_token, title):
+        result = await self._request("group.create", f"superagent-create-{create_token}", user_id, {
+            "name": title, "project_id": self.project_id, "create_token": create_token,
+            "description": "Workbench Ticket collaboration",
+        }, timeout=150)
+        session = result.get("session_id")
+        if not isinstance(session, str) or not session or result.get("group_id") != session:
+            raise PlatformExecutionError("GROUP_BINDING_UNCONFIRMED")
+        meta = await self._request(ReqMethod.SESSION_GET_METADATA, f"superagent-meta-{create_token}", user_id,
+                                   {"session_id": session, "enable_writeback": False}, session)
+        directory = meta.get("project_dir")
+        if meta.get("user_id") != user_id or meta.get("project_id") != self.project_id \
+                or not isinstance(directory, str) or not Path(directory).is_absolute():
+            raise PlatformExecutionError("PROJECT_BINDING_UNCONFIRMED")
+        if meta.get("work_mode") != "code":
+            raise PlatformExecutionError("CODE_MODE_UNCONFIRMED")
+        return session, directory
+
+    async def team_snapshot(self, user_id, session_id):
+        return await self._request(ReqMethod.TEAM_SNAPSHOT, f"superagent-team-{uuid4().hex}", user_id,
+                                   {"session_id": session_id}, session_id)
+
+    async def group_info(self, user_id, session_id):
+        return await self._request("group.get", f"superagent-group-{uuid4().hex}", user_id,
+                                   {"group_id": session_id}, session_id)
+
+    async def group_history(self, user_id, session_id, offset=0):
+        return await self._request("group.history.get", f"superagent-history-{uuid4().hex}", user_id,
+                                   {"group_id": session_id, "limit": 50, "offset": offset}, session_id)
+
+    async def add_group_member(self, user_id, session_id, operation_id, member):
+        result = await self._request("group.member.add", f"superagent-member-{operation_id}", user_id, {
+            "group_id": session_id, "client_request_id": operation_id, "member": member,
+        }, session_id)
+        if result.get("group_id") != session_id or result.get("status") != "registered":
+            raise PlatformExecutionError("MEMBER_REGISTRATION_UNCONFIRMED")
+        return result
+
     async def stream(self, user_id: str, session_id: str, project_dir: str,
-                     request_id: str, text: str) -> AsyncIterator[dict]:
+                     request_id: str, text: str, *, execution=None, mentions=None) -> AsyncIterator[dict]:
+        mode, provider = self._mode(execution)
+        expert = (execution or {}).get("expert")
+        permissions = {}
+        if mode == "code" and not expert:
+            permissions[WORKER_PERMISSION_KEY] = sign_full_access(
+                session_id, user_id, self.project_id, provider, turn=(request_id, text),
+            )
+        group = (execution or {}).get("group")
+        group_fields = {"type": "group_chat", "body": text, "client_message_id": request_id,
+                        "mentions": mentions or []} if group else {}
         envelope = self._envelope(
             ReqMethod.CHAT_SEND, request_id, user_id, session_id,
             {
                 "query": text,
                 "content": text,
-                "mode": "code",
+                "mode": mode,
                 "work_mode": "code",
                 "project_id": self.project_id,
                 "project_dir": project_dir,
                 "cwd": project_dir,
-                "execution_provider": self.execution_provider,
-                WORKER_PERMISSION_KEY: sign_full_access(
-                    session_id, user_id, self.project_id, self.execution_provider,
-                    turn=(request_id, text),
-                ),
+                "execution_provider": provider,
+                **({"team_dispatch_mode": execution["dispatchMode"]}
+                   if mode == "team" and execution.get("dispatchMode") else {}),
+                **group_fields,
+                **permissions,
+                **({"skills": expert["skills"]} if expert else {}),
                 "model_selection": self.model_selection,
                 "supports_user_interaction": True,
             },
@@ -99,8 +160,7 @@ class PlatformExecutor:
             async for event in events:
                 yield event
 
-    async def answer(self, user_id: str, session_id: str, interaction_id: str,
-                     source: str, answers: list[dict]) -> None:
+    def _interaction(self, user_id, session_id, interaction_id, source, answers, execution):
         command = InteractionAnswerInput(
             request_id=f"superagent-answer-{uuid4().hex}",
             channel_id="web",
@@ -108,14 +168,29 @@ class PlatformExecutor:
             interaction_id=interaction_id,
             answers=tuple(answers),
             source=source,
-            mode="code",
+            mode=self._mode(execution)[0],
             work_mode="code",
         ).to_agent_request()
-        envelope = self._envelope(
+        return command.is_stream, self._envelope(
             command.req_method, command.request_id, user_id, session_id, command.params,
             stream=command.is_stream,
         )
-        if command.is_stream:
+
+    def uses_interaction_stream(self, execution):
+        mode, provider = self._mode(execution)
+        return mode == "code" and provider in ("harness", "native")
+
+    async def resume_interaction(self, user_id, session_id, interaction_id, source, answers, *, execution=None):
+        streaming, envelope = self._interaction(user_id, session_id, interaction_id, source, answers, execution)
+        if not streaming:
+            raise PlatformExecutionError("NATIVE_INTERACTION_STREAM_REQUIRED")
+        async with contextlib.aclosing(self._events(envelope)) as responses:
+            async for event in responses:
+                yield event
+
+    async def answer(self, user_id, session_id, interaction_id, source, answers, *, execution=None):
+        streaming, envelope = self._interaction(user_id, session_id, interaction_id, source, answers, execution)
+        if streaming:
             # AgentServer can publish the acknowledgement as a control push.
             # Execution output remains on the original OpenCode request.
             async with contextlib.aclosing(self._events(envelope)) as responses:
@@ -136,12 +211,12 @@ class PlatformExecutor:
                 data["failed"] = data.get("success") is False or data.get("event_type") in TERMINAL_ERROR_EVENT_TYPES
                 yield data
 
-    async def stop(self, user_id: str, session_id: str, operation_id: str) -> None:
+    async def stop(self, user_id: str, session_id: str, operation_id: str, *, execution=None) -> None:
         result = await self._request(
             ReqMethod.CHAT_CANCEL,
             f"superagent-stop-{operation_id}-{uuid4().hex}",
             user_id,
-            {"intent": "cancel", "mode": "code", "work_mode": "code", "wait_for_stop": True},
+            {"intent": "cancel", "mode": self._mode(execution)[0], "work_mode": "code", "wait_for_stop": True},
             session_id,
         )
         if result.get("success") is not True:
