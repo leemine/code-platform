@@ -39,4 +39,5 @@ files: [gateway/extensions/superagent/extension.py, gateway/extensions/superagen
 
 - Code 会话绑定校验平台实际返回的项目 ID、目录和工作模式。云部署由 CloudWorkspace 与 AgentOS Router 负责账号容器和项目设施。云端后台派工复用逐次核验的账号上下文，会话凭据只保留在 Gateway 内存，重启后已有队列等待所属账号重新认证。
 - 原生群的定向回复以本轮目标专家成功发出的公开群消息为准。Workbench 按群历史核验原始点名、目标和原生消息 ID 后记录回执。Team 暂时空闲或成员的私有 final 均无法确认公开回复。
+- 新建和恢复原生群时均在组装阶段将平台中文语言码 `zh` 映射为 Core 群上下文目录所用的 `cn`。点名沿用原生群消息调度。
 - scheduled Team 首派可由实例配置指定，并在工单创建时记录。正式 Review 由 WorkSwarm 原生 Task 验证配置和投票管理。

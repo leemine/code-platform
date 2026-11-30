@@ -153,6 +153,9 @@ def assemble_group_members(spec, members: list[dict]) -> None:
         spec.predefined_members = [*spec.predefined_members, member]
     spec.metadata = {**spec.metadata, "group_members": members}
     spec.team_mode = "hybrid"
+    # The native group context catalog uses "cn" for the platform's "zh".
+    if spec.language == "zh":
+        spec.language = "cn"
 
 
 class _GroupTool(Tool):
