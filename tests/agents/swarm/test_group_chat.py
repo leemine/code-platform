@@ -94,6 +94,46 @@ def test_existing_expert_capabilities_are_kept(tmp_path, monkeypatch):
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("language", "native_language"), [("zh", "cn"), ("cn", "cn"), ("en", "en")])
+async def test_group_context_renders_with_platform_language(tmp_path, monkeypatch, language, native_language):
+    from openjiuwen.agent_teams.group_chat import handler
+
+    outer = spec()
+    outer.language = language
+    gc.assemble_group_members(outer, [])
+
+    conversation = SimpleNamespace(session_id="session", history_path=tmp_path / "history.jsonl")
+    messages = SimpleNamespace(get_broadcast_read_at=AsyncMock(return_value=0))
+    backend = SimpleNamespace(
+        group_chat_spec=outer,
+        group_conversation=AsyncMock(return_value=conversation),
+        message_manager=None,
+        db=SimpleNamespace(message=messages),
+        team_name=outer.team_name,
+    )
+    monkeypatch.setattr(handler, "sync_history", AsyncMock(return_value=[]))
+    mention = SimpleNamespace(
+        message_id="native-mention",
+        team_name=outer.team_name,
+        from_member_name="user",
+        content="Check the callback",
+        timestamp=1,
+        meta=json.dumps({
+            "type": "group_chat",
+            "client_message_id": "original-request",
+            "sender_name": "user",
+            "mentions": ["reviewer"],
+            "attachments": [],
+        }),
+    )
+
+    assert outer.language == native_language
+    rendered = await handler.context_for(backend, "reviewer", mention)
+    assert "Check the callback" in rendered
+    assert "native-mention" in rendered
+
+
 @pytest.fixture
 def proxy(tmp_path, monkeypatch):
     from jiuwenswarm.agents.swarm import assembly
