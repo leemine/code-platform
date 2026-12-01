@@ -9,7 +9,7 @@ __def('js/workbench-receipts.js', function (exports, __req) {
     error: '执行错误', attachment: '附件', activity: '执行动态',
   };
 
-  function create({ api, changed, credentialError, messageId }) {
+  function create({ api, changed, credentialError, messageId, experts, openTrial }) {
     let scope;
     let dialog;
     let viewer;
@@ -184,9 +184,13 @@ __def('js/workbench-receipts.js', function (exports, __req) {
           ${esc(item.title)} · ${item.kind === 'assist' ? '协助结果' : '主执行结果'} · ${esc(item.at)}</option>`).join('')}</select>
         <button class="btn sm primary" data-receipt-action="publish"${current.mutating ? ' disabled' : ''}>发布回执</button>
         ${current.candidateCursor != null ? '<button class="btn sm ghost" data-receipt-action="more-candidates">更多候选</button>' : ''}</div>` : '';
-      return `${form}${current.receipts.map(receipt => `<article class="workbench-receipt-item">
+      return `${form}${current.receipts.map(receipt => receipt.kind === 'personal-summary'
+        ? `<article class="workbench-receipt-item"><strong>个人试算摘要</strong><p>${esc(receipt.summary)}</p>
+          <small>${esc(receipt.author)} · ${esc(receipt.at)}</small></article>`
+        : `<article class="workbench-receipt-item">
         <strong>${esc(receipt.title)}</strong><small>${receipt.kind === 'assist' ? '协助结果' : '主执行结果'}</small>
         <p>${esc(receipt.summary)}</p><small>工单 ${esc(receipt.ticketId)} · ${esc(receipt.at)}</small>
+        ${experts?.().length ? `<button class="btn sm" data-receipt-action="trial" data-receipt-id="${esc(receipt.id)}">基于回执独立试算</button>` : ''}
         ${receipt.canView ? `<button class="btn sm" data-receipt-action="view" data-receipt-id="${esc(receipt.id)}">查看 Worker 会话</button>` : ''}
         ${canManage && receipt.grantedMembers ? renderGrants(current, receipt) : ''}</article>`).join('')}
         ${current.receiptCursor != null ? '<button class="btn sm ghost" data-receipt-action="more-receipts">更多已发布回执</button>' : ''}`;
@@ -231,6 +235,31 @@ __def('js/workbench-receipts.js', function (exports, __req) {
         return;
       }
       const receipt = current.receipts.find(item => item.id === action.receiptId);
+      if (action.receiptAction === 'trial' && receipt && receipt.kind !== 'personal-summary') {
+        const options = experts();
+        const editor = document.createElement('form');
+        editor.innerHTML = `<h3>个人试算</h3><label>引用群回执原文<textarea name="excerpt" required maxlength="8000">${esc(receipt.summary.slice(0,8000))}</textarea></label>
+          <label>试算要求<textarea name="task" required maxlength="12000"></textarea></label>
+          <label>执行专家<select name="expert">${options.map(item => `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('')}</select></label>
+          <button class="btn sm primary">在主会话开始试算</button><button type="button" class="btn sm" data-receipt-action="back">返回</button><p role="status"></p>`;
+        const id = messageId();
+        editor.onsubmit = async event => {
+          event.preventDefault();
+          if (current !== scope || current.mutating) return;
+          const data = new FormData(editor);
+          current.mutating = true;
+          try {
+            const result = await request(current, 'projects/' + encodeURIComponent(current.room.id) + '/personal-trials', {
+              id, receiptId: receipt.id, version: receipt.at, excerpt: data.get('excerpt'), text: data.get('task'), expertId: data.get('expert') });
+            if (current === scope) { close(); openTrial(result.topicId); }
+          } catch (error) {
+            if (current === scope) editor.querySelector('[role=status]').textContent = '试算未确认：' + error.message;
+          } finally { current.mutating = false; }
+        };
+        dialog.querySelector('.workbench-receipt-body').replaceChildren(editor);
+        editor.elements.task.focus();
+        return;
+      }
       if (action.receiptAction === 'view' && receipt?.canView) {
         stopViewer();
         current.notice = undefined;

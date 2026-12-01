@@ -143,6 +143,14 @@ class TicketService:
         session = operation.get("session_id")
         project_dir = operation.get("project_dir")
         execution = operation.get("execution") or {}
+        workspace = operation.get("workspace")
+        runtime_project = operation.get("runtimeProject")
+        if workspace:
+            if not runtime_project:
+                if operation["kind"] != "start" or session:
+                    raise SidecarError("WORKSPACE_BINDING_UNCONFIRMED")
+                runtime_project = await self.executor.create_workspace(user, operation["ticketId"], workspace)
+            execution = {**execution, "runtimeProject": runtime_project}
         arguments = {"execution": execution} if execution else {}
         if operation["kind"] in {"start", "assist"}:
             if session:
@@ -154,6 +162,7 @@ class TicketService:
             session, project_dir = await self.executor.create(user, operation["id"], title, **arguments)
             if not await self._operation(
                 "bound", operation, session_id=session, project_dir=project_dir, project_scope=self.executor.project_id,
+                **({"runtime_project": runtime_project} if runtime_project else {}),
             ):
                 return
             if execution.get("group"):

@@ -294,3 +294,33 @@ async def test_targeted_reply_does_not_use_private_final_or_early_idle():
 
     await service._consume(stream(), op, "group")
     assert [item.args[0] for item in service._operation.await_args_list] == ["delivered", "uncertain"]
+
+
+@pytest.mark.asyncio
+async def test_personal_worker_uses_member_native_project_for_creation_and_chat():
+    from gateway.extensions.superagent.platform_executor import PlatformExecutionError, PlatformExecutor
+
+    executor = PlatformExecutor(None, "room-project", {"type": "model", "id": "m"})
+    name = "wb-personal-ticket"
+    path = "/workspace/" + name
+    project = {"project_id": "member-project", "project_dir": path, "project": {"name": name},
+               "work_mode": "code", "restored": False}
+    executor._request = AsyncMock(side_effect=[project, {"projectId": "member-project", "projectDir": path,
+                                                        "session_id": "new", "workMode": "code"}])
+    runtime = await executor.create_workspace("member", "ticket", "personal")
+    execution = {"runtimeProject": runtime, "mode": "single"}
+    assert await executor.create("member", "start", "trial", execution=execution) == ("new", path)
+    assert executor._request.await_args.args[3]["project_id"] == "member-project"
+    envelopes = []
+
+    async def events(envelope):
+        envelopes.append(envelope)
+        yield {"done": True}
+
+    executor._events = events
+    assert [event async for event in executor.stream("member", "new", path, "turn", "text", execution=execution)]
+    payload = envelopes[0].params
+    assert payload["project_id"] == runtime and payload["cwd"] == path
+    executor._request = AsyncMock(return_value={**project, "project_id": "room-project"})
+    with pytest.raises(PlatformExecutionError, match="WORKSPACE_BINDING_UNCONFIRMED"):
+        await executor.create_workspace("member", "ticket", "personal")

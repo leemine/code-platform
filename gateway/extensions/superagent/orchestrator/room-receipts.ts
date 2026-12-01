@@ -8,10 +8,12 @@ const Id = z.string().min(1).max(160)
 const Before = z.number().int().positive().max(Number.MAX_SAFE_INTEGER).default(Number.MAX_SAFE_INTEGER)
 const PageLimit = z.number().int().min(1).max(50).default(20)
 const publicationKind = 'workbench-room-receipt'
+const summaryKind = 'workbench-personal-result-share'
 const grantKind = 'workbench-session-grant'
 type Params = Record<string, unknown>
 type Brief = { operationId: string, ticketId: string, title: string, summary: string, at: string, kind: 'primary' | 'assist' }
 type Published = Brief & { id: string, roomId: string, sourceStamp: string }
+type SummaryReceipt = { kind: 'personal-summary', id: string, roomId: string, author: string, summary: string, at: string }
 type Grant = { roomId: string, viewer: string, joined: string, active: boolean, version: string }
 type Row = { ordinal: number | bigint | string | Uint8Array | null, value: number | bigint | string | Uint8Array | null }
 
@@ -40,7 +42,7 @@ export class RoomReceipts {
     const ticket = this.store.tickets.get(ticketId)
     if (!ticket || ticket.mandate.actor.id !== room.owner) return
     const roomOfTicket = this.store.get<string>('workbench-ticket-room', ticketId)
-    if (roomOfTicket && roomOfTicket !== room.id) return
+    if ((roomOfTicket && roomOfTicket !== room.id) || this.store.get('personal-trial-origin', ticketId)) return
     const assist = operation.kind === 'assist'
     if (!assist && (!['start', 'deliver'].includes(operation.kind)
       || !ticket.assignments.some(assignment => assignment.id === operation.assignmentId))) return
@@ -72,8 +74,8 @@ export class RoomReceipts {
   }
 
   private publication(room: Room, id: unknown) {
-    const receipt = this.store.get<Published>(publicationKind, Id.parse(id))
-    if (!receipt || receipt.roomId !== room.id) return this.reject('NOT_FOUND')
+    const receipt = this.store.get<Published | SummaryReceipt>(publicationKind, Id.parse(id))
+    if (!receipt || receipt.kind === 'personal-summary' || receipt.roomId !== room.id) return this.reject('NOT_FOUND')
     return receipt
   }
 
@@ -93,7 +95,10 @@ export class RoomReceipts {
     return { grantId, grant }
   }
 
-  private view(room: Room, receipt: Published, actor: string) {
+  private view(room: Room, receipt: Published | SummaryReceipt, actor: string) {
+    if (receipt.kind === 'personal-summary') {
+      return { id: receipt.id, kind: receipt.kind, author: receipt.author, summary: receipt.summary, at: receipt.at, canView: false }
+    }
     const source = this.binding(room, receipt)
     const { roomId: _, sourceStamp: __, ...publicFields } = receipt
     const owner = room.owner === actor
@@ -105,10 +110,36 @@ export class RoomReceipts {
   }
 
   receipts(room: Room, actor: string, params: Params) {
-    const rows = this.store.db.prepare(`SELECT ordinal,value FROM record WHERE kind='workbench-room-receipt'
+    const rows = this.store.db.prepare(`SELECT ordinal,value FROM record WHERE kind IN ('workbench-room-receipt','workbench-personal-result-share')
       AND json_extract(value, '$.roomId')=? AND ordinal<? ORDER BY ordinal DESC`).iterate(room.id, Before.parse(params.before))
     const result = page(rows, PageLimit.parse(params.limit), row => this.view(room, JSON.parse(String(row.value)), actor))
     return { receipts: result.items, canPublish: room.owner === actor, nextCursor: result.nextCursor }
+  }
+
+  trialSource(room: Room, receiptId: unknown) {
+    const receipt = this.publication(room, receiptId)
+    return { id: receipt.id, summary: receipt.summary, at: receipt.at }
+  }
+
+  shareSummary(room: Room, actor: string, params: Params) {
+    const operation = this.store.get<Operation>('operation', Id.parse(params.operation_id))
+    const summary = z.string().trim().min(1).max(4000).parse(params.summary)
+    if (!operation?.ticketId || operation.state !== 'done' || operation.report?.state !== 'ready'
+      || operation.reportSource?.owner !== actor || operation.reportSource.projectId !== room.project
+      || this.store.tickets.get(operation.ticketId)?.mandate.actor.id !== actor
+      || this.store.get('workbench-ticket-room', operation.ticketId)) return this.reject('NOT_FOUND')
+    const origin = this.store.get<string>('personal-trial-origin', operation.ticketId)
+    if (origin !== room.id) return this.reject('NOT_FOUND')
+    if (operation.report.at !== params.version || !operation.report.summary.includes(summary)) {
+      return this.reject('STALE_INTERACTION')
+    }
+    const id = key('published-personal-summary', room.id, actor, operation.id, operation.report.at, summary)
+    let receipt = this.store.get<SummaryReceipt>(summaryKind, id)
+    if (!receipt) {
+      receipt = { id, kind: 'personal-summary', roomId: room.id, author: actor, summary, at: new Date().toISOString() }
+      this.store.put(summaryKind, id, receipt)
+    }
+    return { receipt: this.view(room, receipt, actor) }
   }
 
   publish(room: Room, actor: string, params: Params) {

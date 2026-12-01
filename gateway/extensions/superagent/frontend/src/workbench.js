@@ -33,6 +33,8 @@ __def('js/workbench-live.js', function (exports, __req) {
   let connected = false;
   const detailCache = new Map();
   const receipts = __req('js/workbench-receipts.js').create({ api, changed: emit, messageId,
+    experts: () => (catalog?.experts ?? []).filter(item => item.executable),
+    openTrial(id) { selectProjectRoom(''); void selectThread(id); },
     credentialError(error) {
       if (roomChat && failRoomAccess(roomChat, error)) {
         renderMessages();
@@ -731,6 +733,7 @@ __def('js/workbench-live.js', function (exports, __req) {
         <option value="">请选择</option>
         ${(catalog?.experts ?? []).filter(expert => expert.executable).map(expert => `<option value="${esc(expert.id)}"${expert.id === selectedExpert ? ' selected' : ''}>${esc(expert.name)} · ${esc(expert.skill)}</option>`).join('')}
       </select></label>`}
+      ${active?.artifact?.share ? '<button class="q" data-wb="share-trial">选取摘要发回协作室</button>' : ''}
       ${!selectedThread && catalog?.nativeTeam ? '<button class="q" data-wb="team">指派 Team</button>' : ''}
       ${!selectedThread && catalog?.nativeGroup ? '<button class="q" data-wb="group">新建 Team 协作会话</button>' : ''}
       ${active?.sessionId ? `<a class="q" data-testid="workbench-open-session" target="_top" href="/chat/${encodeURIComponent(active.sessionId)}?application=superagent">打开 WorkSwarm 会话${active.pendingApproval ? ' · 待审批' : ''}</a>` : ''}
@@ -852,7 +855,16 @@ __def('js/workbench-live.js', function (exports, __req) {
     const button = event.target.closest('[data-wb]');
     if (!button) return;
     const { wb, id, version } = button.dataset;
-    if (wb === 'team' || wb === 'group') {
+    if (wb === 'share-trial') {
+      const artifact = rooms.get(selectedThread)?.artifact;
+      if (!artifact?.share) return;
+      const text = window.prompt('选取本次结果中要发回群的原文', artifact.text.slice(0,4000))?.trim();
+      if (!text) return;
+      if (!artifact.text.includes(text) || text.length > 4000) { toast('请选择结果中的连续原文，最多 4000 字。','warn'); return; }
+      const {roomId, operationId, version, actor} = artifact.share;
+      await mutate('projects/' + encodeURIComponent(roomId) + '/personal-result-shares', { operationId, version, summary:text },
+        () => toast('摘要已发到协作室的群回执。'), actor);
+    } else if (wb === 'team' || wb === 'group') {
       const value = document.getElementById('composerInput')?.value;
       if (!value?.trim()) { toast('请先输入要交给 Team 的任务。', 'warn'); return; }
       await send(project, value, { delivery: wb === 'team' ? 'coordinated' : 'group' });
