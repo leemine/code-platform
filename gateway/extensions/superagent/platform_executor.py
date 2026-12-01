@@ -180,6 +180,7 @@ class PlatformExecutor:
                 **group_fields,
                 **permissions,
                 **({"skills": expert["skills"]} if expert else {}),
+                **({"agent_template_name": expert["template"]} if expert and expert.get("template") else {}),
                 "model_selection": (execution or {}).get("managedModel", self.model_selection),
                 "supports_user_interaction": True,
             },
@@ -237,7 +238,12 @@ class PlatformExecutor:
                 payload = chunk.payload if isinstance(chunk.payload, dict) else {}
                 data = dict(payload)
                 data["complete"] = bool(chunk.is_complete)
-                data["failed"] = data.get("success") is False or data.get("event_type") in TERMINAL_ERROR_EVENT_TYPES
+                kind = data.get("event_type")
+                # A failed tool invocation is an observation for the still-running model.
+                # The terminal envelope or runtime error event determines the turn outcome.
+                data["failed"] = kind in TERMINAL_ERROR_EVENT_TYPES or (
+                    kind != "chat.tool_result" and data.get("success") is False
+                )
                 yield data
 
     async def stop(self, user_id: str, session_id: str, operation_id: str, *, execution=None) -> None:

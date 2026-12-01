@@ -20,6 +20,13 @@ def test_report_requires_worker_result_not_just_chat_final():
     }
 
 
+def test_worker_clarification_keeps_question_and_choices_for_the_decider():
+    report = {"state": "blocked", "summary": "等待裁定", "question": {"text": "何时通知？", "options": [
+        {"id": "A", "label": "每笔", "detail": "累计1/1/2"}, {"id": "B", "label": "整单", "detail": "累计0/0/1"},
+    ], "private_notes": "不公开"}}
+    assert TicketService._report({"content": json.dumps(report)})["question"] == "何时通知？\nA 每笔 累计1/1/2\nB 整单 累计0/0/1"
+
+
 def test_router_accept_requires_a_title_before_the_result_reaches_core():
     decision = {"action": "accept", "reason": "new task", "instruction": "write the requested file"}
     with pytest.raises(ValueError, match="output_schema"):
@@ -324,3 +331,31 @@ async def test_personal_worker_uses_member_native_project_for_creation_and_chat(
     executor._request = AsyncMock(return_value={**project, "project_id": "room-project"})
     with pytest.raises(PlatformExecutionError, match="WORKSPACE_BINDING_UNCONFIRMED"):
         await executor.create_workspace("member", "ticket", "personal")
+
+
+def test_monthly_report_footer_requires_an_explicit_boundary():
+    payload = '{"state":"ready","summary":"回调设计完成"}'
+    marked = {"content": "业务说明\nWORKBENCH_REPORT\n" + payload}
+    assert TicketService._report(marked, monthly=True)["state"] == "ready"
+    assert TicketService._report(marked)["state"] == "blocked"
+    assert TicketService._report({"content": "示例\n" + payload}, monthly=True)["state"] == "blocked"
+    assert TicketService._report({"content": marked["content"] + "\n仅为示例"}, monthly=True)["state"] == "blocked"
+
+
+@pytest.mark.asyncio
+async def test_worker_can_recover_from_a_tool_error_and_submit_a_final_report():
+    from gateway.extensions.superagent.platform_executor import PlatformExecutor
+
+    async def stream(_request):
+        for data, complete in [
+            ({"event_type": "chat.tool_result", "success": False}, False),
+            ({"event_type": "chat.final", "content": '{"state":"ready","summary":"verified"}'}, True),
+            ({"success": False}, True),
+        ]:
+            yield SimpleNamespace(payload=data, is_complete=complete)
+
+    executor = PlatformExecutor(SimpleNamespace(send_request_stream=stream), "project", {})
+    tool, final, transport_error = [evt async for evt in executor._events(object())]
+    assert tool["success"] is False and not tool["failed"] and not final["failed"]
+    assert TicketService._report(final)["summary"] == "verified"
+    assert transport_error["failed"]

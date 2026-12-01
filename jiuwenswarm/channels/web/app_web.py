@@ -349,6 +349,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     _WS_LOG_MAX_CHARS = 2000
     _HTTP_PROXY_TIMEOUT = 30
     _CLOUD_WORKSPACE_TIMEOUT = 175
+    # Monthly room writes can cold-start an environment, then apply and read back a revision.
+    _WORKBENCH_ROOM_TIMEOUT = _CLOUD_WORKSPACE_TIMEOUT + 2 * 90
     _SHARE_IMAGE_UPLOAD_IDLE_TIMEOUT = 60 * 60
     _WS_CONNECT_TIMEOUT = 10
     _WS_HANDSHAKE_TIMEOUT = 10
@@ -625,6 +627,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         path = urlparse(self.path).path
         if path in ("/api/v1/data-sync/workspace", "/api/v1/auth/organization/environment/ensure"):
             timeout = self._CLOUD_WORKSPACE_TIMEOUT
+        elif self.command == "POST" and re.fullmatch(
+                r"/api/superagent/v1/workbench/projects(?:/[0-9a-f]{32}/configuration)?", path):
+            timeout = self._WORKBENCH_ROOM_TIMEOUT
         else:
             timeout = self._HTTP_PROXY_TIMEOUT
         if parsed.scheme == "https":

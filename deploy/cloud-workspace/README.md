@@ -208,3 +208,14 @@ python -m gateway.services.migrate_opencode_binding \
 ```
 
 命令要求既有绑定启用物理确认，当前代已回收，下一代尚未生成调度文件。成功后重启 Gateway，从原项目打开会话并发送一轮消息。记录新元戎实例、镜像 ID、原状态卷和原 OpenCode 会话 ID。回滚时保留旧镜像及其 Docker 边界授权，等待同样的回收条件，重新运行命令，并把配置和 `--expected-image` 分别设为旧版配置和当前新版镜像 ID。全流程保留绑定 ID、状态卷、项目目录和会话归属。
+
+### Local password recovery for a designated test account
+
+The authority operator can add an existing test account's immutable user ID to the `resettable_test_user_ids` array in the owner-only account authority configuration. Run the following on the authority host, as its database owner. Use a hidden interactive prompt or send a single new password on standard input with `--password-stdin`.
+
+```bash
+python -m gateway.auth.reset_test_password --account-auth-file /private/accounts.json \
+    --authority <authority-name> --user-id <approved-test-user-id>
+```
+
+The receipt identifies the account and the number of revoked, unexpired sessions. Each successful reset records the subject, timestamp and count in the authority database. Remove the account from the recovery list after use. Gateways reject subsequent authenticated requests using the old sessions. Already-issued instance assertions expire within their ordinary lifetime. Older authority processes must be stopped and drained during an offline reset because their login path does not pin the password revision at issuance.

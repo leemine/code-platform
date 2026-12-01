@@ -170,3 +170,81 @@ async def test_trial_and_summary_endpoints_bind_authenticated_actor_and_room():
             assert (await client.post(base + "other/" + action, json=payload)).status_code == 404
             assert (await client.post(base + "receipt-only/" + action, json=payload)).status_code == 404
             api._call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_product_manager_binding_and_versioned_dispatch(workbench_catalog_assets):
+    from gateway.extensions.superagent.workbench import PM_ANALYSIS_SKILL, PM_TEMPLATE
+
+    settings = {"expert_skills": {"w-pm": [PM_ANALYSIS_SKILL], "w-data": ["design"]}}
+    api = TicketAPI(SimpleNamespace(settings=settings), "http://testserver")
+    api._owner = AsyncMock(return_value="owner")
+    api._call = AsyncMock()
+    app = FastAPI()
+    for route in api.workbench.routes():
+        app.add_api_route(route.path, route.endpoint, methods=list(route.methods))
+    base = "/api/superagent/v1/workbench/projects/room/"
+    turn = {"id": str(uuid4()), "text": "先澄清联合贷通知时点"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        api._call.return_value = {"owner": "owner", "state": "pending"}
+        assert (await client.post(base + "pm-start", json=turn)).is_success
+        call = api._call.await_args
+        assert call.args == ("workbench_room_pm_start", "owner")
+        profile = call.kwargs["execution"]["expert"]
+        assert (profile["template"], profile["skills"]) == (PM_TEMPLATE, [PM_ANALYSIS_SKILL])
+        assert "CB-A-001" in call.kwargs["evidence"]["content"]
+        assert call.kwargs["text"] == turn["text"]
+        settings["expert_skills"]["w-pm"] = ["product-decision-agent"]
+        assert (await client.post(base + "pm-start", json=turn)).status_code == 400
+        assert (await client.post(base + "pm-followup", json={**turn, "decision": "partial_notice"})).status_code == 400
+        assert (await client.post(base + "pm-followup", json=turn)).is_success
+        api._call.assert_awaited_with("workbench_room_pm_followup", "owner", room_id="room",
+                                      operation_id=turn["id"], text=turn["text"])
+
+        room = {"owner": "owner", "pm": {"plan": {"items": [{"expertId": "w-data"}]}},
+                "decision": {"choice": "final_notice_only"}}
+        api._call.return_value = room
+        assert (await client.post(base + "split")).status_code == 409
+        assert (await client.post(base + "split", json={"pmVersion": "v", "items": []})).status_code == 400
+        api._call.side_effect = [room, [{"ticketId": "created"}]]
+        result = await client.post(base + "split", json={"pmVersion": "v"})
+        assert result.json() == [{"ticketId": "created"}]
+        call = api._call.await_args
+        assert call.args == ("workbench_room_split", "owner")
+        assert set(call.kwargs["executions"]) == {"w-data"}
+        assert "0、0、1" in call.kwargs["evidence"]["content"]
+        assert "drafts" not in call.kwargs
+
+        del settings["expert_skills"]["w-data"]
+        api._call.side_effect = [{**room, "tickets": result.json(), "pmPlanVersion": "v"}, result.json()]
+        repeated = await client.post(base + "split", json={"pmVersion": "v"})
+        assert repeated.json() == result.json()
+        api._call.assert_awaited_with("workbench_room_split", "owner", room_id="room", pm_version="v")
+
+
+@pytest.mark.asyncio
+async def test_signed_deliverable_route_binds_actor_and_archived_section_keeps_version():
+    api = TicketAPI(SimpleNamespace(settings={}), "http://testserver")
+    api._owner = AsyncMock(return_value="reviewer")
+    api._call = AsyncMock(return_value={"version": "a" * 64})
+    app = FastAPI()
+    for route in api.workbench.routes():
+        app.add_api_route(route.path, route.endpoint, methods=list(route.methods))
+    room = "/api/superagent/v1/workbench/projects/loan"
+    version = "a" * 64
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.get(f"{room}/tickets/ticket/deliverables/{version}")
+        assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
+        api._call.assert_awaited_with("workbench_room_deliverable", "reviewer", room_id="loan", ticket_id="ticket", version=version)
+        assert (await client.get(f"{room}/tickets/ticket/deliverables/{version}",
+                                 headers={"x-workbench-actor": "another"})).status_code == 403
+        response = await client.post(room + "/accept", json={"ticketId": "ticket", "version": "report", "artifactVersion": version})
+        assert response.status_code == 200
+        api._call.assert_awaited_with("workbench_room_accept", "reviewer", room_id="loan", ticket_id="ticket",
+                                      version="report", artifact_version=version)
+    api._call.return_value = [{"id": "loan", "owner": "owner", "title": "Loan", "archived": {"at": "accepted"},
+        "sections": [{"title": "WB-104", "ticketId": "ticket", "sourceVersion": "report", "artifactVersion": version,
+                      "signedBy": "reviewer", "signedAt": "accepted", "body": "summary", "prerequisites": []}]}]
+    section = await api.workbench._asset_section("reviewer", {"assetId": "room-archive-loan", "revisionId": "archive-v1",
+                                                             "sectionId": "ticket"})
+    assert (section["artifactVersion"], section["signedBy"], section["source"]["ref"]) == (version, "reviewer", "report")

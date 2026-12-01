@@ -18,7 +18,7 @@ from gateway.extensions.superagent.workbench import WorkbenchAPI
 PREFIX = "/api/superagent/v1"
 _ERRORS = {
     "FORBIDDEN": 403, "NOT_FOUND": 404, "BAD_REQUEST": 400, "CONFLICT": 409,
-    "TICKET_STOPPED": 409, "EXECUTION_UNCERTAIN": 409, "STALE_INTERACTION": 409,
+    "TICKET_STOPPED": 409, "EXECUTION_UNCERTAIN": 409, "STALE_INTERACTION": 409, "DELIVERABLE_CONFLICT": 409,
     "INVALID_ANSWER": 400, "ROOM_DECISION_REQUIRED": 409,
 }
 
@@ -99,13 +99,15 @@ class TicketAPI:
         return owner
 
     @staticmethod
-    async def _body(request, schema):
+    async def _body(request, schema, *, allow_empty=False):
         try:
             raw = bytearray()
             async for chunk in request.stream():
                 raw.extend(chunk)
                 if len(raw) > 64 * 1024:
                     raise HTTPException(413, detail="REQUEST_TOO_LARGE")
+            if not raw and allow_empty:
+                return schema()
             return schema.model_validate_json(raw)
         except ValidationError:
             raise HTTPException(400, detail="BAD_REQUEST") from None

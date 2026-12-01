@@ -38,7 +38,7 @@ function createFixture() {
       }
       if (url.pathname === '/workbench/room') {
         return Response.json(url.searchParams.get('view') === 'catalog'
-          ? { assets: [], experts: [], useCases: [], nativeTeam: true, nativeGroup: true } : settings.timeline);
+          ? { assets: [], experts: settings.experts ?? [], useCases: [], nativeTeam: true, nativeGroup: true } : settings.timeline);
       }
       if (url.pathname === projects) {
         return Response.json(Object.entries(rooms).filter(([id]) => !denied.has(actor + ':' + id))
@@ -81,6 +81,12 @@ function createFixture() {
         readCursor.set(member, readSeq);
         return Response.json({ readSeq });
       }
+      if (['pm-request', 'pm-start', 'pm-followup', 'split'].includes(action)) {
+        if (action === 'pm-start' && settings.room?.pmRequest) settings.room.pm = { state: 'pending', ticketId: 'pm-ticket' };
+        if (action === 'split') settings.room.tickets = [{ title: 'WB-357 · 验证回调顺序', eligible: true }];
+        assert.equal(expectedActor, actor);
+        return Response.json({ accepted: true });
+      }
       if (action === 'message') {
         assert.equal(expectedActor, actor);
         if (!accepted.has(data.id)) {
@@ -95,7 +101,7 @@ function createFixture() {
       }
       assert.equal(url.searchParams.get('includeMessages'), 'false');
       return Response.json({ id, title: '共享房间 ' + id, owner: 'alice', actor,
-        members: settings.members, tickets: [], decision: null });
+        members: settings.members, tickets: [], decision: null, ...settings.room });
     },
   };
 }
@@ -283,4 +289,64 @@ test('group task retries one scoped route and shows only the current member and 
   view.change('#workbench-project-room', 'beta');
   await check(() => view.get('#composerInput')?.dataset.workbenchRoom === 'beta' && !view.get('#composerInput').disabled);
   assert.equal(view.get(button), null);
+});
+
+test('the room owner submits a requirement and confirms the displayed PM report version', async t => {
+  const fixture = createFixture();
+  fixture.settings.experts = [{ id: 'w-pm', executable: true, name: '中文产品决策专家' }];
+  const view = openRoom(t, fixture, 'alice');
+  await check(() => view.get('[data-wb="pm-start"]') && view.get('#composerInput')?.dataset.workbenchActor === 'alice');
+  view.change('#composerInput', '澄清联合贷通知口径。', 'input');
+  view.get('[data-wb="pm-start"]').click();
+  await check(() => fixture.submitted.some(item => item.path.endsWith('/pm-start')));
+  assert.equal(fixture.submitted.find(item => item.path.endsWith('/pm-start')).data.text, '澄清联合贷通知口径。');
+  await check(() => view.get('#composerInput').value === '');
+  fixture.settings.room = { decision: { choice: 'partial_notice', by: 'alice' }, pm: { state: 'ready',
+    version: 'draft-version-3', decisionCurrent: true, plan: { items: [{ code: 'WB-357', title: '验证回调顺序',
+      expertId: 'w-review', deliverable: '回放', acceptance: ['重复回调不增加通知数'], dependsOn: [] }] } } };
+  await view.refresh();
+  assert.match(view.get('[data-testid="workbench-room-controls"]').textContent, /WB-357.*验证回调顺序/);
+  view.get('[data-wb="split"]').click();
+  await check(() => fixture.submitted.some(item => item.path.endsWith('/split')));
+  assert.deepEqual(fixture.submitted.find(item => item.path.endsWith('/split')).data, { pmVersion: 'draft-version-3' });
+  await check(() => !view.get('[data-wb="split"]')
+    && view.get('[data-testid="workbench-room-controls"]').textContent.includes('已交付派工'));
+});
+
+test('a room member sees a shared question and only the actual prototype ticket links to the replay', async t => {
+  const fixture = createFixture();
+  fixture.settings.room = { pmQuestion: '每笔发送，还是汇总发送？', pmPlanVersion: 'v', tickets: [
+    { title: 'WB-102 · 架构', expertId: 'w-data', accepted: { version: 'v1', summary: '数据约束' } },
+    { title: 'WB-109 · 原型', expertId: 'w-proto', accepted: { version: 'v2', summary: '复演' } },
+  ] };
+  const view = openRoom(t, fixture, 'bob');
+  await check(() => view.get('[data-testid="workbench-room-controls"]')?.textContent.includes('每笔发送'));
+  const links = view.document.querySelectorAll('[data-testid="workbench-room-controls"] a[href*="loan-prototype.html"]');
+  assert.equal(links.length, 1);
+  assert.match(links[0].closest('details').textContent, /WB-109/);
+  assert.equal(view.get('[data-wb="pm-followup"]'), null);
+});
+
+test('a monthly member nominates the installed PM and the owner authorizes the exact message', async t => {
+  const fixture = createFixture();
+  fixture.settings.room = { month: '2027-01', configurationVersion: 'cfg', configuration: {
+    experts: [{ id: 'w-pm', name: '中文产品决策专家', skills: ['aet-req-analysis'] }], assets: [] } };
+  const member = openRoom(t, fixture, 'bob');
+  await check(() => member.get('[data-wb="pm-request"]') && member.get('#composerInput')?.dataset.workbenchActor === 'bob');
+  assert.equal(member.get('[data-wb="pm-start"]'), null);
+  member.change('#composerInput', '确认联合贷通知规则', 'input');
+  member.get('[data-wb="pm-request"]').click();
+  await check(() => fixture.submitted.some(item => item.path.endsWith('/pm-request')));
+  const nomination = fixture.submitted.find(item => item.path.endsWith('/pm-request')).data;
+  fixture.settings.room.pmRequest = { id: 'source-message', actor: 'bob', text: nomination.text };
+  const owner = openRoom(t, fixture, 'alice');
+  await check(() => owner.get('[data-wb="pm-start"]') && owner.get('#composerInput')?.dataset.workbenchActor === 'alice');
+  owner.change('#composerInput', '我正在编辑的另一条消息', 'input');
+  owner.get('[data-wb="pm-start"]').click();
+  await check(() => fixture.submitted.some(item => item.path.endsWith('/pm-start')));
+  const approval = fixture.submitted.find(item => item.path.endsWith('/pm-start')).data;
+  assert.equal(approval.requestId, 'source-message');
+  assert.equal(approval.text, nomination.text);
+  await check(() => owner.get('[data-testid="workbench-room-controls"]').textContent.includes('pm-ticket'));
+  assert.equal(owner.get('#composerInput').value, '我正在编辑的另一条消息');
 });

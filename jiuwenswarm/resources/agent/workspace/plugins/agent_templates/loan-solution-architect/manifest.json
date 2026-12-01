@@ -1,0 +1,10 @@
+{
+  "version": "1.0.0",
+  "package_type": "agent_template",
+  "name": "loan-solution-architect",
+  "description": "为联合贷放款与通知交付可追溯的概要设计。",
+  "persona": {
+    "dir": "persona"
+  },
+  "skills": []
+}

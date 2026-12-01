@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 import re
 import shutil
@@ -17,6 +18,7 @@ from gateway.extensions.sdk.application_plugin import (
 )
 from gateway.extensions.superagent.api import TicketAPI
 from gateway.extensions.superagent.platform_executor import PlatformExecutor
+from gateway.extensions.superagent.room_runtime import verify_ticket_runtime
 from gateway.extensions.superagent.router_adapter import RouterAdapter
 from gateway.extensions.superagent.service import TicketService
 from gateway.extensions.superagent.sidecar import Sidecar
@@ -49,6 +51,13 @@ class SuperAgentPlugin(ApplicationPluginExtension):
             for member in members
         ):
             raise ValueError("superagent.members must list authenticated project participants")
+        lines = self.settings.get("room_product_lines", [{"id": "pl-credit", "name": "零售信贷产品线"}])
+        if (not isinstance(lines, list) or not lines or len(lines) > 200 or not all(
+                isinstance(line, dict) and set(line) == {"id", "name"}
+                and all(isinstance(value, str) and 0 < len(value) <= 160 and value.strip() == value
+                        for value in line.values()) for line in lines)
+                or len({line["id"] for line in lines}) != len(lines)):
+            raise ValueError("superagent.room_product_lines must list product lines with unique IDs and names")
         rooms = self.settings.get("worker_receipt_rooms", [])
         if not isinstance(rooms, list) or not all(
             isinstance(room, str) and re.fullmatch(r"[a-f0-9]{32}", room) for room in rooms
@@ -105,7 +114,8 @@ class SuperAgentPlugin(ApplicationPluginExtension):
         try:
             sidecar = Sidecar(entry, root / "tickets.sqlite", self.settings["members"], node)
             router = RouterAdapter(root / "router", self.settings["router_model"])
-            self.service = TicketService(sidecar, router, self.executor, account_authority=self.account_authority)
+            self.service = TicketService(sidecar, router, self.executor, account_authority=self.account_authority,
+                                         room_guard=partial(verify_ticket_runtime, self))
             policy = self.settings.get("worker_model")
             if policy is not None:
                 from gateway.extensions.superagent.worker_models import WorkerModels
