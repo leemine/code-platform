@@ -44,3 +44,5 @@ Team 的正式复审沿用 WorkSwarm 原生调度。试点实例开启 `modes.te
 共享宿主直连时，为 Gateway 和 AgentServer 配置原有的 `JIUWENSWARM_APPLICATION_WORKER_KEY_FILE`，仅这两个服务可读。账号云容器沿用原有的实例级服务认证。
 
 群路由、个人试算与摘要回群使用独立的 `superagent.scoped_trial_rooms` 名单，默认为空。每个试点群也须在 `worker_receipt_rooms` 中。移除试点后，新操作被拒绝，已发布回执仍按原成员权限读取。
+
+在试点群输入框填写任务，点击「请 AI 办事」。群 Router 可以新建群工单、续办本人在该群的原工单或判断无需派工。「我最近提交的任务」显示工单号及本次 Worker 返回的结果，刷新页面后仍可查看。按 Enter 或点击发送可照常向群成员发消息。向其他成员发布交付仍使用「群回执」。

@@ -320,6 +320,14 @@ class WorkbenchAPI:
             phase = {"ready": "ready", "blocked": "failed", "failed": "failed"}.get(
                 report.get("state"), "ended" if status == "ignore" else "routing",
             )
+        dispatch = {}
+        if entry.get("roomId"):
+            own_reports = entry.get("reports", [])
+            latest = max(own_reports, key=lambda item: item["at"], default={})
+            dispatch["groupDispatch"] = {
+                "roomId": entry["roomId"], "actor": owner, "action": status,
+                "state": latest.get("state"), "summary": latest.get("summary"),
+            }
         artifact = None
         reports = entry.get("reports", [])
         if not reports and report.get("summary") and report.get("at") and report.get("state") != "progress":
@@ -346,7 +354,7 @@ class WorkbenchAPI:
             "stopped": ticket.get("ended", {}).get("by") == "human",
             "reads": [entry["citation"]] if entry.get("citation") else [],
             "artifact": artifact, "citation": entry.get("citation"),
-            "businessDecision": ruling_open,
+            "businessDecision": ruling_open, **dispatch,
             "direct": bool(ticket.get("expertId") or ticket.get("executionMode") == "team"),
         }
 

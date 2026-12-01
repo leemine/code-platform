@@ -64,6 +64,11 @@ __def('js/workbench-receipts.js', function (exports, __req) {
       if (document.visibilityState === 'visible') void refresh(scope, membershipChanged);
     }
 
+    function canRoute(room) {
+      return Boolean(room && scope?.room.id === room.id && scope.room.actor === room.actor
+        && scope.enabled && scope.trialEnabled);
+    }
+
     function toolbar() {
       return available() ? '<button class="q" data-wb="open-room-receipts" data-testid="workbench-room-receipts">群回执</button>' : '';
     }
@@ -90,6 +95,7 @@ __def('js/workbench-receipts.js', function (exports, __req) {
       current.loading = true;
       current.nextRefresh = Date.now() + refreshDelay;
       const wasAvailable = available(current);
+      const couldRoute = canRoute(current.room);
       const previous = JSON.stringify([current.receipts, current.candidates, current.notice]);
       try {
         const list = await getList(current, path(current.room), 'receipts', current.receiptDepth);
@@ -135,7 +141,7 @@ __def('js/workbench-receipts.js', function (exports, __req) {
       } finally {
         if (current === scope && revision === current.revision) {
           current.loading = false;
-          if (wasAvailable !== available(current)) changed();
+          if (wasAvailable !== available(current) || couldRoute !== canRoute(current.room)) changed();
           if (!viewer && previous !== JSON.stringify([current.receipts, current.candidates, current.notice])) render();
         }
       }
@@ -398,7 +404,7 @@ __def('js/workbench-receipts.js', function (exports, __req) {
       });
     }
 
-    return { synchronizeRoom, toolbar, open, interrupted, install };
+    return { synchronizeRoom, canRoute, toolbar, open, interrupted, install };
   }
 
   exports.create = create;

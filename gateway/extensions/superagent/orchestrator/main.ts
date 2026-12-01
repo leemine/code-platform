@@ -388,6 +388,7 @@ function topics(owner: string, topicId?: string) {
       }) : []
       return [{ id: root.topicId, messages, reports, ticket: route.ticket, route: route.route,
         status: route.status, citation: root.citation,
+        roomId: root.roomScope && projectRooms.currentMembership(root.roomScope, owner) ? root.roomScope.roomId : undefined,
         ruling: route.ticket?.attention && store.get('ruling', route.ticket.attention.id) }]
     }).slice(-100)
 }
