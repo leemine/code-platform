@@ -5,9 +5,9 @@ through the account-authenticated Gateway. Fixed-URL services remain operator-ma
 """
 from __future__ import annotations
 
-import hashlib
 import math
 
+from gateway.common.opencode_model_policy import resolved_model_binding as model_binding
 from gateway.common.model_selection import ModelSelection, ResolvedModel
 from jiuwenswarm.common.model_catalog import ModelCatalog
 
@@ -15,12 +15,6 @@ from jiuwenswarm.common.model_catalog import ModelCatalog
 def _resolver(catalog=None):
     from ..execution_input import model_resolver
     return model_resolver(catalog, strip_agentos_max_tokens=True)
-
-
-def model_binding(model: ResolvedModel) -> dict[str, str]:
-    # Include connection/config revision so stale server snapshots fail explicitly.
-    revision = hashlib.sha256(model.model_dump_json().encode()).hexdigest()[:24]
-    return {"providerID": f"swarm-{revision}", "modelID": model.model_name}
 
 
 def provider_config(model: ResolvedModel, settings=None) -> dict:

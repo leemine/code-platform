@@ -18,6 +18,7 @@ from gateway.common.worker_model_reference import PREFIX, reference, socket_name
 class WorkerModels:
     def __init__(self, policy, account_store, sidecar, project):
         self.rooms = set(policy["rooms"])
+        self.canary_actors = set(policy["canary_actors"]) if "canary_actors" in policy else None
         self.model_id = policy["model_id"]
         self.grant_file = Path(policy["grants_file"])
         if not self.grant_file.is_absolute():
@@ -38,11 +39,14 @@ class WorkerModels:
             raise ValueError("Invalid Gateway Worker model configuration")
         return cfg
 
+    def eligible(self, actor, room):
+        return room in self.rooms and (self.canary_actors is None or actor in self.canary_actors)
+
     def granted(self, actor, room):
         try:
             grants = json.loads(self.grant_file.read_bytes())
             entries = grants.get(room)
-            return room in self.rooms and isinstance(entries, list) and actor in entries
+            return self.eligible(actor, room) and isinstance(entries, list) and actor in entries
         except (OSError, ValueError, AttributeError):
             return False
 
@@ -108,6 +112,15 @@ class WorkerModels:
                             raise PermissionError()
                     except Exception:
                         raise web.HTTPForbidden() from None
+                    if request.path == "/v1/recovery-binding":
+                        from gateway.common.model_selection import ModelSelection
+                        from gateway.common.model_routing_registry import ModelSelectionResolver
+                        from gateway.common.opencode_model_policy import resolved_model_binding
+
+                        selected = ModelSelectionResolver().resolve(ModelSelection(type="model", id=self.model_id))
+                        if selected.model_name != body["model"]:
+                            raise web.HTTPForbidden()
+                        return web.json_response(resolved_model_binding(selected))
                     endpoint_url = cfg["api_base"].rstrip("/") + "/chat/completions"
                     async with upstream.post(endpoint_url, data=data, allow_redirects=False, headers={
                         "Authorization": "Bearer " + cfg["api_key"], "Content-Type": "application/json",
@@ -121,6 +134,7 @@ class WorkerModels:
                         await response.write_eof()
                         return response
                 app.router.add_post("/v1/chat/completions", forward)
+                app.router.add_post("/v1/recovery-binding", forward)
                 runner = web.AppRunner(app, access_log=None, shutdown_timeout=1)
                 await runner.setup()
                 await web.SockSite(runner, sock).start()

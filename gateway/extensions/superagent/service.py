@@ -142,7 +142,7 @@ class TicketService:
             await self._consume(stream, operation, session, first_event)
 
     def _uses_managed_model(self, operation):
-        return (self.worker_models is not None and operation.get("modelRoom") in self.worker_models.rooms
+        return (self.worker_models is not None and self.worker_models.eligible(operation["owner"], operation.get("modelRoom"))
                 and (operation.get("execution") or {}).get("mode") != "team"
                 and self.executor.execution_provider == "opencode-direct")
 

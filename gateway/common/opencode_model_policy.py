@@ -10,6 +10,12 @@ MODEL_POLICY_ENV = "JIUWENSWARM_OPENCODE_MODEL_POLICY"
 NATIVE_MODEL_PREFIX = "opencode:"
 
 
+def resolved_model_binding(model) -> dict[str, str]:
+    """Keep the native provider ID stable across the Gateway and owned Code CLI."""
+    revision = hashlib.sha256(model.model_dump_json().encode()).hexdigest()[:24]
+    return {"providerID": f"swarm-{revision}", "modelID": model.model_name}
+
+
 def base_permission_rules(action: str) -> dict[str, str]:
     return {"*": action, "task": "deny", "question": "allow"}
 

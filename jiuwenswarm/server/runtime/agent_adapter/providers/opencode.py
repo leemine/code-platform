@@ -425,6 +425,32 @@ class OpenCodeAdapter:
             session.service.model_config, _ = build_server_model_config(
                 models=execution.models, settings=execution.model_settings)
 
+    @staticmethod
+    async def _confirm_legacy_worker_model(session, execution):
+        from gateway.common.worker_model_reference import PREFIX
+        from .opencode_models import model_binding
+        from .worker_model_bridge import WorkerModelBridge
+
+        model = execution.model if execution else None
+        if (not session.service or session.workbench_model or not session.native_id
+                or not (getattr(model, "model_id", None) or "").startswith(PREFIX)):
+            return
+        if session.active or session.abort_failed:
+            raise ValueError("Cannot migrate an active OpenCode Worker")
+        if not session.model_revision:
+            if session.restored:
+                raise ValueError("Original Worker model binding is missing")
+            return  # A newly provisioned session has not selected its first turn model.
+        bridge = WorkerModelBridge(session.swarm_id)
+        try:
+            native = await bridge.recovery_binding(model.model_name)
+        finally:
+            await bridge.close()
+        if recovery.revision(native) != session.model_revision:
+            raise ValueError("Original Worker model does not match the authorized Gateway model")
+        session.model_revision = recovery.revision(model_binding(model))
+        session.workbench_model = model.model_id
+
     async def prepare_session(self, *, session_id, channel_id, mode, project_dir=None, facts=None, execution=None):
         from gateway.common.mode_matrix import deprecate_mode, NEW_AGENT_WORK_NORMAL, NEW_AGENT_CODE_NORMAL
         if deprecate_mode(mode) not in {NEW_AGENT_WORK_NORMAL, NEW_AGENT_CODE_NORMAL}:
@@ -495,6 +521,7 @@ class OpenCodeAdapter:
                                 raise RuntimeError("Managed OpenCode server is unhealthy")
                         self._save_binding(session, reserving=True)
                 if session.service:
+                    await self._confirm_legacy_worker_model(session, execution)
                     self._set_service_models(session, execution)
                     await session.service.configure(session.equipment, permission_profile=session.desired_permission)
                 if binding:
@@ -594,9 +621,12 @@ class OpenCodeAdapter:
         async with session.configuration_lock:
             if session.active or session.abort_failed:
                 raise ValueError("OpenCode equipment cannot change during an active turn")
+            previous_model, previous_revision = session.workbench_model, session.model_revision
+            previous_config = getattr(session.service, "model_config", None)
             session.equipment_error = True
             try:
                 ensure_current()
+                await self._confirm_legacy_worker_model(session, execution)
                 self._set_service_models(session, execution)
                 if session.service:
                     session.effective_permission = None
@@ -615,7 +645,12 @@ class OpenCodeAdapter:
                 await self._apply_permissions(session)
                 ensure_current()
             except BaseException:
-                # Partial native effects must not be used by a direct caller.
+                # Retry a failed migration against the original proof. Equipment stays blocked
+                # until the complete native configuration is confirmed again.
+                if session.service and previous_model != session.workbench_model:
+                    session.workbench_model, session.model_revision = previous_model, previous_revision
+                    session.service.managed_session = None
+                    session.service.model_config = previous_config
                 session.effective_permission = None
                 raise
             else:

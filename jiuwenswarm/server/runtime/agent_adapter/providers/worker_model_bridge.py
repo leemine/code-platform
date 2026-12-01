@@ -21,6 +21,24 @@ class WorkerModelBridge:
         self.stack = AsyncExitStack()
         self.url = None
 
+    async def recovery_binding(self, model_name):
+        """Ask the current operation's Gateway before migrating a saved native binding."""
+        await self.start()
+        async with self.client.post("http://localhost/v1/recovery-binding", json={"model": model_name},
+                                    headers=self._lease_headers(), allow_redirects=False) as response:
+            if response.status != 200:
+                raise PermissionError("Gateway refused the saved Worker model")
+            return await response.json()
+
+    def _lease_headers(self):
+        try:
+            token = self.path.with_suffix(".sock.lease").read_bytes()
+        except OSError:
+            raise web.HTTPForbidden() from None
+        if len(token) != 64:
+            raise web.HTTPForbidden()
+        return {"Authorization": "Bearer " + token.decode("ascii"), "Content-Type": "application/json"}
+
     async def start(self):
         if self.url:
             return
@@ -32,19 +50,14 @@ class WorkerModelBridge:
                 timeout=ClientTimeout(total=230), trust_env=False,
             ))
 
+            self.client = client
+
             async def forward(request):
                 if not hmac.compare_digest(request.headers.get("Authorization", "").encode(), ("Bearer " + self.password).encode()):
                     raise web.HTTPForbidden()
-                try:
-                    token = self.path.with_suffix(".sock.lease").read_bytes()
-                except OSError:
-                    raise web.HTTPForbidden() from None
-                if len(token) != 64:
-                    raise web.HTTPForbidden()
                 body = await request.read()
                 async with client.post("http://localhost/v1/chat/completions", data=body, allow_redirects=False,
-                                       headers={"Authorization": "Bearer " + token.decode("ascii"),
-                                                "Content-Type": "application/json"}) as answer:
+                                       headers=self._lease_headers()) as answer:
                     response = web.StreamResponse(status=answer.status, headers={"Content-Type": answer.content_type})
                     await response.prepare(request)
                     async for chunk in answer.content.iter_any():

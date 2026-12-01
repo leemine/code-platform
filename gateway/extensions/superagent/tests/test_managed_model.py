@@ -25,6 +25,13 @@ async def test_bound_model_revocation_and_wrong_model(tmp_path, monkeypatch):
                             guard_binding=lambda *_: nullcontext())
     monkeypatch.setattr(WorkerModels, '_model', lambda _: {'model_name': 'fixture', 'api_key': 'upstream-only',
                                                            'api_base': 'https://fixture.invalid/v1'})
+    from gateway.common.model_routing_registry import ModelSelectionResolver
+    from gateway.common.worker_model_reference import reference
+    from gateway.common.opencode_model_policy import resolved_model_binding
+    original = reference({"type": "model", "id": "workbench-managed:fixture"}).model_copy(
+        update={"model_id": "mdl", "api_key": "upstream-only"})
+    monkeypatch.setattr(ModelSelectionResolver, "__init__", lambda self: None)
+    monkeypatch.setattr(ModelSelectionResolver, "resolve", lambda self, selection: original)
     calls = []
     class Reply:
         status = 200
@@ -60,11 +67,17 @@ async def test_bound_model_revocation_and_wrong_model(tmp_path, monkeypatch):
                                        headers={'Authorization':'Bearer '+bridge.password}) as r:
                     return r.status, await r.read()
             assert await ask() == (200,b'data: model reply\n\n')
+            assert await bridge.recovery_binding('fixture') == resolved_model_binding(original)
+            async with client.post(bridge.url + '/recovery-binding', json={'model': 'fixture'},
+                                   headers={'Authorization': 'Bearer ' + bridge.password}) as r:
+                assert r.status == 404
             assert (await ask('another'))[0] == 403
             sidecar.call.return_value = False
             assert (await ask())[0] == 403
             sidecar.call.return_value = True
             grant.write_text('{}')
+            with pytest.raises(PermissionError):
+                await bridge.recovery_binding('fixture')
             assert (await ask())[0] == 403
             assert calls == [('https://fixture.invalid/v1/chat/completions','Bearer upstream-only')]
     finally:
@@ -122,3 +135,52 @@ def test_recovered_session_keeps_model_and_sandbox_without_turn_input(tmp_path, 
     assert recovered.service.model_config == session.service.model_config
     with pytest.raises(ValueError, match="keep its bound model"):
         adapter._set_service_models(recovered, SimpleNamespace(model=None))
+
+
+def test_canary_routing_and_revocation_are_independent(tmp_path, monkeypatch):
+    from gateway.extensions.superagent.service import TicketService
+
+    monkeypatch.setattr(WorkerModels, "_model", lambda _: {"model_name": "fixture"})
+    grants = tmp_path / "grants.json"
+    grants.write_text(json.dumps({"room": ["owner", "member"]}))
+    policy = {"rooms": ["room"], "canary_actors": ["member"], "grants_file": str(grants), "model_id": "catalog"}
+    models = WorkerModels(policy, None, None, "project")
+    service = SimpleNamespace(worker_models=models, executor=SimpleNamespace(execution_provider="opencode-direct"))
+    member = {"owner": "member", "modelRoom": "room"}
+    assert TicketService._uses_managed_model(service, member)
+    assert not TicketService._uses_managed_model(service, {**member, "owner": "owner"})
+    assert not models.granted("owner", "room")
+    grants.write_text("{}")
+    assert TicketService._uses_managed_model(service, member)
+    assert not models.granted("member", "room")
+
+
+@pytest.mark.asyncio
+async def test_historical_native_session_requires_exact_gateway_model(monkeypatch):
+    from gateway.common.opencode_model_policy import resolved_model_binding
+    from gateway.common.worker_model_reference import reference
+    from jiuwenswarm.server.runtime.agent_adapter.providers import session_recovery
+    from jiuwenswarm.server.runtime.agent_adapter.providers.opencode import OpenCodeAdapter, _Session
+
+    model = reference({"type": "model", "id": "workbench-managed:fixture"})
+    old = resolved_model_binding(model.model_copy(update={"model_id": "catalog", "api_key": "previous"}))
+    restore = OpenCodeAdapter._confirm_legacy_worker_model
+    proof = AsyncMock(return_value=old)
+    monkeypatch.setenv(SERVICE_AUTH_ENV, "/test/instance/auth.json")
+    monkeypatch.setattr(WorkerModelBridge, "recovery_binding", proof)
+    session = _Session("native-original", "/project", swarm_id="worker-original", restored=True,
+                       service=SimpleNamespace(), model_revision=session_recovery.revision({"other": 1}))
+    previous = session.model_revision
+    execution = SimpleNamespace(model=model)
+    with pytest.raises(ValueError, match="does not match"):
+        await restore(session, execution)
+    assert session.model_revision == previous and session.workbench_model is None
+    session.model_revision = session_recovery.revision(old)
+    session.active = True
+    with pytest.raises(ValueError, match="active"):
+        await restore(session, execution)
+    session.active = False
+    await restore(session, execution)
+    assert session.workbench_model == model.model_id
+    assert session.model_revision == session_recovery.revision(resolved_model_binding(model))
+    assert session.native_id == "native-original" and session.swarm_id == "worker-original"

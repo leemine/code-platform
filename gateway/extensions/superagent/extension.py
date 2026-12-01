@@ -112,6 +112,10 @@ class SuperAgentPlugin(ApplicationPluginExtension):
                 if not isinstance(policy.get("rooms"), list) or not set(policy["rooms"]).issubset(
                         self.settings.get("scoped_trial_rooms", [])):
                     raise ValueError("Managed Worker models require scoped rooms")
+                if "canary_actors" in policy:
+                    actors = policy["canary_actors"]
+                    if not isinstance(actors, list) or not all(actor in self.settings["members"] for actor in actors):
+                        raise ValueError("Managed Worker canary actors must be project members")
                 cloud = self.registry.get_application_plugin("cloud_workspace")
                 self.service.worker_models = WorkerModels(policy, lambda: cloud.environments.store,
                                                          sidecar, self.settings["project_id"])
