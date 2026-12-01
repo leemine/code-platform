@@ -19,7 +19,7 @@ __def('js/workbench-monthly.js', function (exports, __req) {
     ROOM_RUNTIME_PROJECT_MISMATCH: '当前运行环境与房间所属项目不一致。',
   };
 
-  function create({ api, messageId, openRoom, deliveries }) {
+  function create({ api, messageId, openRoom, deliveries, checklists }) {
     let page;
     function note(error) {
       if (error.message.startsWith('ROOM_EQUIPMENT_UNAVAILABLE')) {
@@ -110,6 +110,7 @@ __def('js/workbench-monthly.js', function (exports, __req) {
           <p>签认版本　${esc(section.artifactVersion || section.source.ref)}</p>
           ${signer ? `<p>签认人　${esc(signer)} ${esc(section.signedAt || '')}</p>` : ''}
           ${refs ? '<h3>已签认的前置版本</h3><ul>' + refs + '</ul>' : ''}
+          ${room.checklistsEnabled ? btn('archive-extract', '提炼验收清单', 'loan-archive-extract') : ''}
           ${section.artifactVersion ? btn('archive-preview', '打开已验收交付物', 'loan-archive-preview') : ''}`;
       }
       return heading(room.title + ' · 验收归档', monthName(room.month), actions) +
@@ -216,7 +217,7 @@ __def('js/workbench-monthly.js', function (exports, __req) {
 
     function leave() {
       if (!page) return;
-      if (page.archive) deliveries.close();
+      if (page.archive) { deliveries.close(); checklists?.close(); }
       page = undefined;
       document.body.classList.remove('workbench-monthly');
     }
@@ -232,7 +233,7 @@ __def('js/workbench-monthly.js', function (exports, __req) {
         if (!current()) return;
         const changed = JSON.stringify(catalog) !== JSON.stringify(p.catalog);
         if (p.catalog && p.catalog.actor !== catalog.actor) {
-          if (p.archive) deliveries.close();
+          if (p.archive) { deliveries.close(); checklists?.close(); }
           p.archive = null;
           p.catalog = catalog;
           p.draft = null;
@@ -342,6 +343,11 @@ __def('js/workbench-monthly.js', function (exports, __req) {
         if (pin) await loadChapter(p, room, pin);
         return;
       }
+      if (action === 'archive-extract' && p.archive?.room.checklistsEnabled) {
+        const {room, section, pin} = p.archive;
+        return checklists.open({...room,actor:p.catalog.actor},{kind:'archive',id:pin.sectionId,
+          version:section.source.ref,excerpt:section.body});
+      }
       if (action === 'archive-preview' && p.archive?.section?.artifactVersion) {
         const { room, section } = p.archive;
         const tickets = room.archive.sections.map(ref => ({ title: ref.title, ticketId: ref.sectionId }));
@@ -352,7 +358,7 @@ __def('js/workbench-monthly.js', function (exports, __req) {
       if (action === 'enter') return openRoom(el.dataset.room);
       if (action === 'month' || action === 'status') return setFilter(action, el.dataset.value);
       if (action === 'reload') return refresh(true);
-      if (action === 'back') { if (p.archive) deliveries.close(); p.archive = null; p.draft = null; p.loadingList = true; draw(); return refresh(true); }
+      if (action === 'back') { if (p.archive) { deliveries.close(); checklists?.close(); } p.archive = null; p.draft = null; p.loadingList = true; draw(); return refresh(true); }
       if (action === 'new') p.draft = draftFor(null);
       if (action === 'edit') {
         el.disabled = true;

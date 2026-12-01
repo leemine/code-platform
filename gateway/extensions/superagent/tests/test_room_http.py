@@ -248,3 +248,29 @@ async def test_signed_deliverable_route_binds_actor_and_archived_section_keeps_v
     section = await api.workbench._asset_section("reviewer", {"assetId": "room-archive-loan", "revisionId": "archive-v1",
                                                              "sectionId": "ticket"})
     assert (section["artifactVersion"], section["signedBy"], section["source"]["ref"]) == (version, "reviewer", "report")
+
+@pytest.mark.asyncio
+async def test_room_checklist_api_scopes_actor_room_and_rechecks_ai_sources():
+    plugin = SimpleNamespace(settings={"project_id":"p","checklist_rooms":["pilot"]}, service=SimpleNamespace(
+        router=SimpleNamespace(suggest_checklist=AsyncMock(return_value={"title":"候选"}))))
+    api = TicketAPI(plugin,"http://testserver")
+    api._owner = AsyncMock(return_value="member")
+    api._call = AsyncMock(return_value={"excerpt":"published excerpt"})
+    app = FastAPI()
+    for route in api.workbench.routes():
+        app.add_api_route(route.path,route.endpoint,methods=list(route.methods))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://testserver") as client:
+        def path(room):
+            return "/api/superagent/v1/workbench/projects/" + room + "/checklists"
+        payload={"action":"suggest","data":{"source":{"kind":"receipt","id":"r","version":"v","excerpt":"published excerpt"}}}
+        assert (await client.post(path("other"),json=payload)).status_code == 404
+        api._call.assert_not_awaited()
+        result=await client.post(path("pilot"),json=payload,headers={"x-workbench-actor":"member"})
+        assert result.status_code == 200 and result.headers["cache-control"] == "private, no-store"
+        assert api._call.await_count == 2
+        assert all(call.args == ("workbench_room_checklist","member") and call.kwargs["room_id"] == "pilot"
+                   for call in api._call.await_args_list)
+        api._call.reset_mock()
+        assert (await client.post(path("pilot"),json=payload,headers={"x-workbench-actor":"another"})).status_code == 403
+        assert (await client.post(path("pilot"),json={**payload,"owner":"another"})).status_code == 400
+        api._call.assert_not_awaited()

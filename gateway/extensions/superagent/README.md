@@ -98,3 +98,7 @@ For a monthly room, add its ID to both `superagent.worker_model.monthly_rooms` a
 When the first start has an uncertain outcome, the owner can enter a follow-up and select **核对失败记录并续办原工单**. The Worker checks the original owner, project and session. Recovery requires a single matching user input followed by its terminal error and no native OpenCode binding. The coordinator records the failed start and sends the new input to the same ticket and session. Incomplete histories remain pending verification.
 
 ![Monthly room owner recovery control](images/monthly-pm-recovery.png)
+
+### Room acceptance checklists
+
+Enable a pilot room in `checklist_rooms` after enabling its receipt and scoped trial settings. Members can draft checklists from published excerpts or signed archive sections. A room decider reviews and the owner enables a version for that room. Adopting selected checks saves a draft. Only explicit dispatch starts a new room task. Set `checklist_recommendation_rooms` for optional matching in the draft picker. Disabling a version stops new adoption and dispatch of pending drafts; existing acceptance records retain their version.

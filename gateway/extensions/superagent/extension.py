@@ -67,6 +67,14 @@ class SuperAgentPlugin(ApplicationPluginExtension):
         if (not isinstance(trial_rooms, list) or not all(isinstance(room, str) and room in rooms for room in trial_rooms)
                 or len(trial_rooms) != len(set(trial_rooms))):
             raise ValueError("superagent.scoped_trial_rooms must list unique enabled receipt rooms")
+        checklists = self.settings.get("checklist_rooms", [])
+        if (not isinstance(checklists, list) or not all(isinstance(room, str) and room in trial_rooms for room in checklists)
+                or len(set(checklists)) != len(checklists)):
+            raise ValueError("superagent.checklist_rooms must list unique enabled scoped trial rooms")
+        recommendations = self.settings.get("checklist_recommendation_rooms", [])
+        if (not isinstance(recommendations, list) or not all(isinstance(room, str) and room in checklists for room in recommendations)
+                or len(set(recommendations)) != len(recommendations)):
+            raise ValueError("superagent.checklist_recommendation_rooms must list unique checklist rooms")
         dispatch_mode = self.settings.get("team_dispatch_mode")
         if dispatch_mode not in (None, "autonomous", "scheduled"):
             raise ValueError("superagent.team_dispatch_mode must be autonomous or scheduled")
