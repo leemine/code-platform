@@ -98,3 +98,5 @@ For a monthly room, add its ID to both `superagent.worker_model.monthly_rooms` a
 When the first start has an uncertain outcome, the owner can enter a follow-up and select **核对失败记录并续办原工单**. The Worker checks the original owner, project and session. Recovery requires a single matching user input followed by its terminal error and no native OpenCode binding. The coordinator records the failed start and sends the new input to the same ticket and session. Incomplete histories remain pending verification.
 
 ![Monthly room owner recovery control](images/monthly-pm-recovery.png)
+
+For an archived per-installment notification prototype, map its room ID to its full signed artifact digest in `superagent.loan_callback_sources`. Members open the prototype from the room or monthly archive and start a separate four-page exercise. Each launch creates a member-owned run; its URL resumes that run. The Gateway persists the simulated ledger and MockSender receipts separately from signed tickets and archives.

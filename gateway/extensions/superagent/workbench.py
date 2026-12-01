@@ -13,6 +13,7 @@ from uuid import UUID
 
 from gateway.auth.account_authenticator import current_account
 from gateway.extensions.superagent import monthly_rooms as monthly
+from gateway.extensions.superagent.loan_callback_delivery import LoanCallbackDelivery
 from gateway.extensions.superagent.platform_executor import PlatformExecutionError
 from gateway.extensions.superagent.room_runtime import prepare_room_runtime, verify_room_runtime
 
@@ -285,6 +286,7 @@ class Catalog:
 class WorkbenchAPI:
     def __init__(self, tickets):
         self.tickets = tickets
+        self.loan_callbacks = LoanCallbackDelivery(self)
 
     @cached_property
     def catalog(self):
@@ -355,6 +357,7 @@ class WorkbenchAPI:
             HTTPRouteContribution("/api/superagent/v1/workbench/projects/{room_id}", self.project_room),
             HTTPRouteContribution("/api/superagent/v1/workbench/projects/{room_id}/history", self.project_room_history),
             HTTPRouteContribution(projects + "/tickets/{ticket_id}/deliverables/{version}", self.deliverable),
+            *self.loan_callbacks.routes(projects + "/tickets/{ticket_id}/deliverables/{version}"),
             HTTPRouteContribution(projects + "/receipts", self._receipt_route(self.receipts), ("GET", "POST")),
             HTTPRouteContribution(projects + "/personal-trials", self._receipt_route(self.personal_trial), ("POST",)),
             HTTPRouteContribution(projects + "/personal-result-shares", self._receipt_route(self.share_summary), ("POST",)),

@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="zh-CN" data-actor="__ROOM_ACTOR__">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>联合贷回调演练 · 需求原型工作台</title>
+<style>
+:root {
+  color-scheme: light;
+  font-family: Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  color: #232942;
+  background: #f5f6fa;
+  --muted: #606880;
+  --line: #e0e3ed;
+  --accent: #4f46bf;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+header { border-bottom: 1px solid var(--line); background: white; }
+.wrap { width: min(100% - 40px, 980px); margin: auto; }
+.bar { min-height: 56px; display: flex; align-items: center; gap: 14px; }
+.brand { font-weight: 750; color: #342e6b; }
+.context { padding-left: 14px; border-left: 1px solid var(--line); font-size: 14px; color: var(--muted); }
+main { padding: 32px 0 50px; }
+h1 { margin: 0; font-size: clamp(26px, 5vw, 36px); letter-spacing: -.04em; }
+h2 { margin: 0; font-size: 20px; }
+p { line-height: 1.6; }
+.sub { margin: 8px 0 22px; color: var(--muted); font-size: 14px; }
+.metrics { display: grid; grid-template-columns: repeat(3, 1fr); margin: 0 0 20px; padding: 18px 0; background: #efeffb; border: 1px solid #dcdcf2; border-radius: 12px; }
+.metrics div { padding: 0 20px; }
+.metrics div + div { border-left: 1px solid #d4d5eb; }
+dt, th { color: var(--muted); font-size: 13px; }
+dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+.metrics dd { font-size: clamp(19px, 3.5vw, 26px); font-weight: 700; font-variant-numeric: tabular-nums; }
+nav { display: flex; gap: 6px; flex-wrap: wrap; padding: 0 0 12px; }
+nav a { padding: 8px 14px; color: var(--muted); border-radius: 7px; text-decoration: none; font-size: 14px; }
+nav a[aria-current=page] { background: #e9e8f8; color: #3f3798; font-weight: 700; }
+.panel { padding: 22px; border: 1px solid var(--line); border-radius: 12px; background: white; }
+.toolbar, .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.toolbar { justify-content: space-between; }
+.controls { padding: 14px; margin: 16px 0; border-radius: 8px; background: #f5f6fb; }
+.controls label { display: flex; gap: 6px; align-items: center; margin: 0 0 12px; }
+label { font-size: 14px; }
+button, select, .button { padding: 9px 13px; border: 1px solid #cdd0df; border-radius: 7px; background: white; color: #34334d; cursor: pointer; font: inherit; font-size: 14px; }
+.primary { border-color: var(--accent); background: var(--accent); color: white; }
+button:disabled, input:disabled { opacity: .48; cursor: default; }
+.button { display: inline-block; text-decoration: none; }
+a { color: var(--accent); }
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid #928bec; outline-offset: 3px; }
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; white-space: nowrap; }
+caption { text-align: left; padding: 18px 0 5px; font-size: 14px; font-weight: 650; }
+th, td { padding: 11px 8px; text-align: left; border-bottom: 1px solid var(--line); }
+th { font-weight: 500; }
+.tag { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 5px; background: #efeff7; font-size: 13px; }
+.sent { color: #176046; background: #e3f4eb; }
+.failed { color: #8a3907; background: #fff0dd; }
+.fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; padding: 16px 0; border-block: 1px solid var(--line); }
+.empty { padding: 12px 0; color: var(--muted); }
+#feedback:not(:empty) { border-left: 3px solid var(--accent); padding: 8px 12px; background: white; font-size: 14px; }
+#feedback[data-error=true] { border-color: #ab460c; color: #833501; }
+@media (max-width: 600px) {
+  .wrap { width: calc(100% - 24px); }
+  .context, .sub { font-size: 13px; }
+  main { padding-top: 20px; }
+  .metrics div { padding: 0 8px; }
+  nav { gap: 0; }
+  nav a { padding: 8px; }
+  .panel { padding: 14px; }
+  .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+</style>
+</head>
+<body>
+<header><div class="wrap bar"><span class="brand">需求原型工作台</span><span class="context">补充交付 · v1</span></div></header>
+<main class="wrap">
+  <h1>联合贷回调演练</h1>
+  <p class="sub">UC-LCP-037 · 当前账号的演练账本 · 申请总额 ¥120,000 · 资金方 A、B 各 ¥60,000 · 每笔首次到账触发通知</p>
+  <dl class="metrics" aria-label="申请汇总">
+    <div><dt>累计到账</dt><dd data-testid="summary-total">—</dd></div>
+    <div><dt>已送达通知</dt><dd data-testid="summary-notices">—</dd></div>
+    <div><dt>申请状态</dt><dd id="loan-status">—</dd></div>
+  </dl>
+  <nav aria-label="演练页面">
+    <a href="#list" data-testid="nav-list">回调列表</a>
+    <a href="#detail" data-testid="nav-detail">事件详情</a>
+    <a href="#replay" data-testid="nav-replay">回调重放</a>
+    <a href="#retry" data-testid="nav-retry">失败重试</a>
+  </nav>
+  <section class="panel" aria-labelledby="page-title">
+    <div class="toolbar"><h2 id="page-title">回调列表</h2><button type="button" data-testid="refresh">刷新账本</button></div>
+    <div id="view"></div>
+  </section>
+  <p id="feedback" data-testid="feedback" role="status" aria-live="polite"></p>
+</main>
+<script>
+'use strict';
+const titles = {list:'回调列表', detail:'事件详情', replay:'回调重放', retry:'失败重试'};
+const statusNames = {PENDING:'待投递', SENDING:'投递中', SENT:'已送达', FAILED:'投递失败', RETRY:'等待重试', DEAD:'终止投递'};
+const currency = new Intl.NumberFormat('zh-CN', {style:'currency', currency:'CNY', maximumFractionDigits:0});
+const view = document.querySelector('#view');
+const feedback = document.querySelector('#feedback');
+let state = null;
+let busy = false;
+let failOnce = false;
+
+function element(tag, text, css) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (css) node.className = css;
+  return node;
+}
+function anchor(label, route, testId, css) {
+  const link = element('a', label, css);
+  link.href = '#' + route;
+  link.dataset.testid = testId;
+  return link;
+}
+function action(label, id, primary = false) {
+  const button = element('button', label, primary ? 'primary' : '');
+  button.type = 'button';
+  button.dataset.testid = id;
+  return button;
+}
+function cell(row, value) {
+  const td = row.insertCell();
+  if (value instanceof Node) td.append(value);
+  else td.textContent = value;
+}
+function badge(status) {
+  const css = status === 'SENT' ? 'sent' : status === 'FAILED' ? 'failed' : '';
+  return element('span', statusNames[status] || status, 'tag ' + css);
+}
+function receiptText(receipt) {
+  if (receipt == null || receipt === '') return '暂无送达回执';
+  return typeof receipt === 'string' ? receipt : JSON.stringify(receipt);
+}
+function showMessage(text, isError = false) {
+  feedback.textContent = text;
+  feedback.dataset.error = String(isError);
+}
+function displayList() {
+  const controls = element('div', null, 'controls');
+  const label = element('label');
+  const check = element('input');
+  check.type = 'checkbox';
+  check.checked = failOnce;
+  check.dataset.testid = 'fail-once';
+  check.addEventListener('change', () => { failOnce = check.checked; });
+  label.append(check, '让下一笔首次回调的通知投递失败一次');
+  const actions = element('div', null, 'actions');
+  for (const party of ['A', 'B']) {
+    const exists = state.events.some(event => event.party === party);
+    const button = action('提交 ' + party + ' 首笔回调', 'callback-' + party, true);
+    button.disabled = exists;
+    button.addEventListener('click', () => submit('callback', party, true));
+    actions.append(button);
+  }
+  controls.append(label, actions);
+  view.append(controls);
+  if (!state.events.length) {
+    view.append(element('p', '暂无回调记录。提交任一资金方的首笔回调后，可查看入账和通知。', 'empty'));
+    return;
+  }
+  const wrap = element('div', null, 'table-wrap');
+  const table = element('table');
+  table.setAttribute('aria-label', '回调账本');
+  const header = table.createTHead().insertRow();
+  for (const title of ['资金方', '回调 ID', '入账金额', '通知状态', '操作']) header.append(element('th', title));
+  const body = table.createTBody();
+  for (const item of state.events) {
+    const row = body.insertRow();
+    cell(row, item.party);
+    cell(row, item.callbackId);
+    cell(row, currency.format(item.amount));
+    cell(row, badge(item.status));
+    cell(row, anchor('查看详情', 'detail/' + item.party, 'detail-' + item.party));
+  }
+  wrap.append(table);
+  view.append(wrap);
+}
+function detailFields(event) {
+  const info = element('dl', null, 'fields');
+  const values = [
+    ['资金方 / 回调 ID', 'event', event.party + ' / ' + event.callbackId],
+    ['事件唯一键', 'key', event.eventKey],
+    ['已入账金额', 'amount', currency.format(event.amount)],
+    ['通知状态', 'status', badge(event.status)],
+    ['投递尝试', 'attempts', event.attempts + ' 次'],
+    ['送达回执', 'receipt', receiptText(event.receipt)]
+  ];
+  for (const [label, field, value] of values) {
+    const group = element('div');
+    const dd = element('dd');
+    dd.dataset.testid = 'detail-' + field;
+    dd.append(value);
+    group.append(element('dt', label), dd);
+    info.append(group);
+  }
+  return info;
+}
+function displayTime(value) {
+  if (!value) return '—';
+  const instant = new Date(value);
+  if (Number.isNaN(instant.getTime())) return value;
+  return instant.toLocaleString('zh-CN', {timeZone: 'Asia/Tokyo', hour12: false});
+}
+function attemptHistory(event) {
+  const wrap = element('div', null, 'table-wrap');
+  if (!event.attemptLog?.length) return wrap;
+  const table = element('table');
+  table.dataset.testid = 'attempt-history';
+  const caption = table.createCaption();
+  caption.textContent = '通知投递记录（日本时间）';
+  table.setAttribute('aria-label', '通知投递记录');
+  const header = table.createTHead().insertRow();
+  for (const name of ['投递尝试', '投递结果', '开始时间', '结束时间', '回执 / 错误']) header.append(element('th', name));
+  const body = table.createTBody();
+  for (const entry of event.attemptLog) {
+    const row = body.insertRow();
+    cell(row, entry.number === 1 ? '首次投递' : '第 ' + (entry.number - 1) + ' 次重试');
+    cell(row, badge(entry.result));
+    cell(row, displayTime(entry.started));
+    cell(row, displayTime(entry.ended));
+    cell(row, entry.detail || '—');
+  }
+  wrap.append(table);
+  return wrap;
+}
+function displayEvent(page, party) {
+  const events = state.events;
+  if (!events.length) {
+    view.append(element('p', '暂无可查看的事件。请先到回调列表提交首笔回调。', 'empty'), anchor('前往回调列表', 'list', 'back-list', 'button'));
+    return;
+  }
+  const event = events.find(row => row.party === party) ||
+    (page === 'retry' && events.find(row => row.status === 'FAILED')) || events[0];
+  const label = element('label', '回调事件 ');
+  const select = element('select');
+  select.dataset.testid = 'event-picker';
+  for (const row of events) select.add(new Option(row.party + ' / ' + row.callbackId, row.party));
+  select.value = event.party;
+  select.addEventListener('change', () => { location.hash = page + '/' + select.value; });
+  label.append(select);
+  const picker = element('p');
+  picker.append(label);
+  view.append(picker, detailFields(event));
+  const actions = element('div', null, 'actions');
+  if (page === 'detail') {
+    actions.append(anchor('重放此回调', 'replay/' + event.party, 'open-replay', 'button'));
+    if (event.status === 'FAILED') actions.append(anchor('重试失败通知', 'retry/' + event.party, 'open-retry', 'button'));
+  } else if (page === 'replay') {
+    view.append(element('p', '按原资金方和回调 ID 再次提交。可通过上方金额、通知数及处理结果核对去重。', 'sub'));
+    const button = action('重放此回调', 'submit-replay', true);
+    button.addEventListener('click', () => submit('callback', event.party, false));
+    actions.append(button);
+  } else {
+    const failed = event.status === 'FAILED';
+    view.append(element('p', failed ? '本笔已入账。重新投递失败通知后，可核对尝试次数和送达回执。' : '当前事件没有待人工重试的失败通知。', 'sub'));
+    const button = action('重试通知投递', 'submit-retry', true);
+    button.disabled = !failed;
+    button.addEventListener('click', () => submit('retry', event.party, false));
+    actions.append(button);
+  }
+  actions.append(anchor('返回列表', 'list', 'back-list', 'button'));
+  view.append(actions);
+  if (page === 'detail' || page === 'retry') view.append(attemptHistory(event));
+}
+function render() {
+  const [requested, party] = location.hash.slice(1).split('/');
+  const page = Object.hasOwn(titles, requested) ? requested : 'list';
+  document.querySelector('#page-title').textContent = titles[page];
+  for (const a of document.querySelectorAll('nav a')) {
+    if (a.hash === '#' + page) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
+  view.replaceChildren();
+  if (state) {
+    document.querySelector('[data-testid=summary-total]').textContent = currency.format(state.total);
+    document.querySelector('[data-testid=summary-notices]').textContent = String(state.notices);
+    document.querySelector('#loan-status').textContent = state.total === 0 ? '待放款' : state.total < 120000 ? '部分到账' : '全部到账';
+    if (page === 'list') displayList();
+    else displayEvent(page, party);
+  } else {
+    view.append(element('p', busy ? '正在读取账本…' : '无法读取账本，可点击刷新重试。', 'empty'));
+  }
+  document.querySelector('[data-testid=refresh]').disabled = busy;
+  if (busy) {
+    for (const control of view.querySelectorAll('button, input, select')) control.disabled = true;
+  }
+}
+async function request(endpoint, payload) {
+  const headers = {'x-workbench-actor': encodeURIComponent(document.documentElement.dataset.actor)};
+  const response = await fetch(new URL(endpoint, location.href), {cache:'no-store', headers,
+    ...(payload ? {method:'POST', headers:{...headers, 'Content-Type':'application/json'}, body:JSON.stringify(payload)} : {})});
+  if (!response.ok) throw new Error('服务返回 ' + response.status);
+  return response.json();
+}
+async function refresh() {
+  if (busy) return;
+  busy = true;
+  render();
+  try {
+    state = await request('state');
+    showMessage('');
+  } catch (error) {
+    showMessage('刷新失败。' + error.message, true);
+  } finally {
+    busy = false;
+    render();
+  }
+}
+async function submit(endpoint, party, first) {
+  if (busy) return;
+  busy = true;
+  const before = state;
+  render();
+  try {
+    const payload = {party};
+    if (first && failOnce) payload.failOnce = true;
+    const result = await request(endpoint, payload);
+    state = result.state;
+    if (first && !result.duplicate) failOnce = false;
+    const event = state.events.find(row => row.party === party);
+    const prefix = endpoint === 'retry' ? '通知重试' : result.duplicate ? '重复回调已去重' : '首次回调已入账';
+    showMessage(party + ' · ' + prefix + ' · ' + (statusNames[event.status] || event.status) +
+      '。累计到账 ' + currency.format(before.total) + ' → ' + currency.format(state.total) +
+      '，已送达通知 ' + before.notices + ' → ' + state.notices + '。');
+  } catch (error) {
+    showMessage('操作结果未确认。' + error.message + '，请先刷新账本核对。', true);
+  } finally {
+    busy = false;
+    render();
+  }
+}
+document.querySelector('[data-testid=refresh]').addEventListener('click', refresh);
+window.addEventListener('hashchange', () => { showMessage(''); render(); });
+refresh();
+</script>
+</body>
+</html>

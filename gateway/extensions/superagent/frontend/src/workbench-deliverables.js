@@ -81,6 +81,35 @@ __def('js/workbench-deliverables.js', function (exports, __req) {
           }
         };
         dialog.showModal();
+        if (accepted && body.kind === 'prototype' && body.rule === 'partial_notice') {
+          const collection = base + 'tickets/' + encodeURIComponent(item.ticketId) + '/deliverables/' +
+            encodeURIComponent(current.version) + '/supplements';
+          try {
+            const supplements = await api(collection, undefined, current.actor);
+            if (active !== current) return;
+            for (const supplement of supplements) {
+              const start = document.createElement('button');
+              start.className = 'q';
+              start.dataset.testid = 'start-loan-supplement';
+              start.textContent = '开始补充演练 · ' + supplement.title + '（' + supplement.revision + '）';
+              const runs = collection + '/' + encodeURIComponent(supplement.revision) + '/runs';
+              const id = crypto.randomUUID();
+              start.onclick = async () => {
+                start.disabled = true;
+                try {
+                  const run = await api(runs, { id }, current.actor);
+                  if (active === current) location.assign('/api/superagent/v1/workbench/' + runs + '/' + encodeURIComponent(run.runId) + '/view');
+                } catch (error) {
+                  start.disabled = false;
+                  toast('创建演练失败：' + error.message, 'warn');
+                }
+              };
+              dialog.querySelector('footer').append(start);
+            }
+          } catch (error) {
+            if (active === current) toast('读取补充交付失败：' + error.message, 'warn');
+          }
+        }
       } catch (error) {
         if (active === current) { close(); toast('读取交付版本失败：' + error.message, 'warn'); }
       }

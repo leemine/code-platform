@@ -63,6 +63,13 @@ class SuperAgentPlugin(ApplicationPluginExtension):
             isinstance(room, str) and re.fullmatch(r"[a-f0-9]{32}", room) for room in rooms
         ) or len(rooms) != len(set(rooms)):
             raise ValueError("superagent.worker_receipt_rooms must list unique room IDs")
+        sources = self.settings.get("loan_callback_sources", {})
+        if not isinstance(sources, dict) or not all(
+            isinstance(room, str) and re.fullmatch(r"[a-f0-9]{32}", room)
+            and isinstance(version, str) and re.fullmatch(r"[a-f0-9]{64}", version)
+            for room, version in sources.items()
+        ):
+            raise ValueError("superagent.loan_callback_sources must map room IDs to signed prototype versions")
         trial_rooms = self.settings.get("scoped_trial_rooms", [])
         if (not isinstance(trial_rooms, list) or not all(isinstance(room, str) and room in rooms for room in trial_rooms)
                 or len(trial_rooms) != len(set(trial_rooms))):
