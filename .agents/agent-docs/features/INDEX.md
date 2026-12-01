@@ -9,7 +9,7 @@ generated: true
 
 由 sync_documents.py 从文档 frontmatter 自动生成；请修改源文档后重新生成，不手工维护。
 
-共 29 篇文档，按模块分组；跨模块文档在各相关分组展示，总数按文档去重。
+共 30 篇文档，按模块分组；跨模块文档在各相关分组展示，总数按文档去重。
 
 ## 模块导航
 
@@ -21,7 +21,7 @@ generated: true
 | [deploy/cloud-workspace](#module-4) | 6 |
 | [deploy/tls](#module-5) | 1 |
 | [desktop](#module-6) | 1 |
-| [gateway](#module-7) | 8 |
+| [gateway](#module-7) | 9 |
 | [gateway/channel_manager/web](#module-8) | 1 |
 | [gateway/common](#module-9) | 2 |
 | [gateway/extensions/cloud_workspace](#module-10) | 8 |
@@ -113,6 +113,7 @@ generated: true
 | [F_20261122_0132_managed-codex](F_20261122_0132_managed-codex.md) | F | 元戎托管的独立 Codex 执行容器 | leemine | gateway, deploy/cloud-workspace, jiuwenswarm/server/runtime/agent_adapter | gateway/services/cloud_codex_pool.py, gateway/services/cloud_codex_relay.py, gateway/services/managed_codex_models.py, deploy/cloud-workspace/physical_resources.py, deploy/cloud-workspace/Dockerfile.codex, deploy/cloud-workspace/codex_stdio_bridge.py, jiuwenswarm/server/runtime/agent_adapter/providers/codex.py | 无独立 D：用户确认独立 Codex 接入、逐节点发布及灰度任务。宿主契约续写 S_01_cloud-account-instance。 |
 | [F_20261122_1125_provider-relay-tls](F_20261122_1125_provider-relay-tls.md) | F | 统一 Worker 的 Provider 中继与 CA 信任 | leemine | gateway, deploy/cloud-workspace, jiuwenswarm/server/runtime/agent_adapter | gateway/extensions/cloud_workspace/config.py, gateway/services/cloud_workspace_assembly.py, gateway/services/cloud_instance_policy.py, gateway/common/security/provider_relay_tls.py, jiuwenswarm/server/runtime/agent_adapter/providers/opencode.py, jiuwenswarm/server/runtime/agent_adapter/providers/codex_managed_stdio.py | 无独立 D：用户在 OpenCode 与 Codex 独立部署验证后确认统一中继和 CA，先在隔离元戎验收。 |
 | [F_20261201_1600_qa-account-recovery](F_20261201_1600_qa-account-recovery.md) | F | 专属测试账号的本机密码重置 | Codex | gateway | gateway/auth/accounts.py, gateway/auth/reset_test_password.py, tests/unit_tests/cloud_workspace/test_operator_password_reset.py | 无独立 D：用户批准的验收账号运维功能，沿用现有账号与实例归属契约。 |
+| [F_20261201_2100_account-image-rotation](F_20261201_2100_account-image-rotation.md) | F | 单账号 Worker 镜像切换与回滚 | Codex | gateway | gateway/services/migrate_account_worker_image.py, tests/unit_tests/cloud_workspace/test_migrate_account_worker_image.py | 无独立 D：沿用账号环境绑定、物理回收与单写契约。 |
 
 <a id="module-8"></a>
 
