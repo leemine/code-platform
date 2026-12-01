@@ -25,7 +25,7 @@ const Expert = z.object({
   id: Identifier, version: Identifier, template: Identifier.optional(), instructions: Text, skills: z.array(Identifier).min(1).max(16),
 }).strict()
 const Execution = z.object({ mode: z.enum(['single', 'team']), expert: Expert.optional(),
-  dispatchMode: z.enum(['autonomous', 'scheduled']).optional(), group: z.literal(true).optional() }).strict()
+  managedTeam: z.literal(true).optional(), dispatchMode: z.enum(['autonomous', 'scheduled']).optional(), group: z.literal(true).optional() }).strict()
 type Execution = z.infer<typeof Execution>
 type RoomScope = { roomId: string, project: string, membership: string, newOnly?: boolean, scopedWorkspace?: boolean }
 type RequestRecord = { roomScope?: RoomScope, owner: string, triggerId: string, ticketId?: string, digest: string,

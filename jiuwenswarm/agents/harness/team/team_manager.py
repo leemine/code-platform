@@ -41,6 +41,7 @@ from gateway.common.cron_team_completion import (
     cron_team_round_should_end,
     new_cron_team_round_state,
 )
+from gateway.common.worker_model_reference import reference as managed_worker_model
 from gateway.common.model_selection import ModelSelection as SwarmModelSelection
 from jiuwenswarm.agents.harness.team.bootstrap import configure_agent_teams_home
 from jiuwenswarm.common.log_preview import preview_text
@@ -345,6 +346,7 @@ class TeamManager:
         # These TeamAgent objects are auxiliary runtimes used only by the
         # distributed teammate bootstrap path. Local leader execution is owned
         # by Runner's TeamRuntimePool instead.
+        self._worker_model_bridges = {}
         self._team_agents: dict[str, TeamAgent] = {}
         self._runner_team_agents: dict[str, TeamAgent] = {}
         self._team_monitors: dict[str, TeamMonitorHandler] = {}
@@ -1308,6 +1310,29 @@ class TeamManager:
             session_id,
         )
 
+    async def authorize_worker_model(self, session_id, operation_id, model):
+        """Bind the native runtime only after the Gateway verifies this operation."""
+        from jiuwenswarm.server.runtime.agent_adapter.providers.worker_model_bridge import WorkerModelBridge
+
+        async with self.get_startup_lock(session_id):
+            bridge = self._worker_model_bridges.get(session_id)
+            if bridge is None:
+                bridge = WorkerModelBridge(session_id)
+            try:
+                await bridge.recovery_binding(model.model_name, operation_id=operation_id)
+            except BaseException:
+                if session_id not in self._worker_model_bridges:
+                    await bridge.close()
+                raise
+            self._worker_model_bridges[session_id] = bridge
+
+    def resolve_worker_model(self, session_id, model):
+        """Resolve the native Code bootstrap against its own session transport."""
+        bridge = self._worker_model_bridges.get(session_id)
+        if bridge is None:
+            raise PermissionError("Managed Team model has no authorized session")
+        return model.model_copy(update={"api_base": bridge.url, "api_key": bridge.password})
+
     @staticmethod
     def _resolve_and_compile_team_selection(
         selection: SwarmModelSelection,
@@ -1392,6 +1417,8 @@ class TeamManager:
         )
 
         selected = SwarmModelSelection.model_validate(selection)
+        if managed_worker_model(selected.model_dump()) is not None:
+            return selection
         catalog = ModelCatalog()
         if catalog.has_selection(selected):
             return selection
@@ -1556,6 +1583,7 @@ class TeamManager:
         template_id: str | None = None,
         template_snapshot: dict[str, Any] | None = None,
         strict_template: bool = False,
+        worker_bridge=None,
         model_selection: SwarmModelSelection | dict[str, Any] | None = None,
     ) -> TeamAgentSpec:
         config_base = get_config()
@@ -1597,7 +1625,17 @@ class TeamManager:
                     if key in raw_selection
                 }
             )
-        if selection is not None and selection.type == "model":
+        managed = managed_worker_model(selection.model_dump()) if selection else None
+        if managed is not None:
+            if worker_bridge is None or not worker_bridge.url:
+                raise PermissionError("Managed Team model requires an active Worker binding")
+            requested_model_name = managed.model_name
+            login_model_entry = {
+                "model_client_config": {"client_provider": "OpenAI", "model_name": managed.model_name,
+                                        "api_base": worker_bridge.url, "api_key": worker_bridge.password},
+                "model_config_obj": {"model": managed.model_name},
+            }
+        elif selection is not None and selection.type == "model":
             # A single-model selection only names the page-selected model; the
             # pool keeps every configured model below so members can still be
             # assigned any of them. Resolving it also rejects a stale selection.
@@ -1617,6 +1655,28 @@ class TeamManager:
         spec_dict = TeamManager._normalize_team_identity_fields(spec_dict)
         if TeamManager._is_distributed_mode(config_base):
             spec_dict = TeamManager._normalize_distributed_transport_fields(config_base, spec_dict)
+
+        if managed is not None:
+            # Only the session-local transport enters the native team configuration.
+            # Replace template overrides as well as the model pool for spawned teammates.
+            if TeamManager._is_distributed_mode(config_base) or any(
+                member.get("role_type") == "external_cli" for member in spec_dict.get("predefined_members", [])
+            ):
+                raise ValueError("Managed Team models require in-process native members")
+            spec_dict["external_cli_agents"] = []
+            for agent in spec_dict["agents"].values():
+                agent["model"] = {
+                    "model_client_config": dict(login_model_entry["model_client_config"]),
+                    "model_request_config": {"model": managed.model_name},
+                }
+            for member in spec_dict.get("predefined_members", []):
+                member["model_name"] = managed.model_name
+            spec_dict["model_router"] = spec_dict["model_intelli_router"] = None
+            spec_dict["leader"]["model_name"] = managed.model_name
+            spec_dict["model_pool_strategy"] = "by_model_name"
+            spec_dict["model_pool"] = [{"model_name": managed.model_name, "api_provider": "OpenAI",
+                                        "api_base_url": worker_bridge.url, "api_key": worker_bridge.password}]
+            return TeamAgentSpec.model_validate(spec_dict)
 
         if selection is not None and selection.type == "model_group":
             compiled = TeamManager._resolve_and_compile_team_selection(selection)
@@ -1770,6 +1830,8 @@ class TeamManager:
             if restored_selection:
                 model_selection = self._default_if_deleted(model_selection)
             load_kwargs["model_selection"] = model_selection
+            if session_id in self._worker_model_bridges:
+                load_kwargs["worker_bridge"] = self._worker_model_bridges[session_id]
         spec = self._load_team_spec(session_id, **load_kwargs)
         if team_name:
             spec.team_name = team_name
@@ -2789,6 +2851,9 @@ class TeamManager:
             session_ids = list(self._team_agents.keys())
             for session_id in session_ids:
                 await self._destroy_team(session_id)
+            for bridge in self._worker_model_bridges.values():
+                await bridge.close()
+            self._worker_model_bridges.clear()
             logger.info("[TeamManager] all teams cleaned")
 
     def get_team_agent(self, session_id: str) -> TeamAgent | None:
@@ -3181,6 +3246,9 @@ class TeamManager:
             caller,
             session_id,
         )
+        bridge = self._worker_model_bridges.pop(session_id, None)
+        if bridge is not None:
+            await bridge.close()
         self.clear_active_runtime(session_id)
         self.clear_pending_runtime(session_id)
         await self.release_current_round(session_id)

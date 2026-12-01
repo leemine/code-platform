@@ -21,10 +21,13 @@ class WorkerModelBridge:
         self.stack = AsyncExitStack()
         self.url = None
 
-    async def recovery_binding(self, model_name):
+    async def recovery_binding(self, model_name, *, operation_id=None):
         """Ask the current operation's Gateway before migrating a saved native binding."""
         await self.start()
-        async with self.client.post("http://localhost/v1/recovery-binding", json={"model": model_name},
+        body = {"model": model_name}
+        if operation_id is not None:
+            body["operation_id"] = operation_id
+        async with self.client.post("http://localhost/v1/recovery-binding", json=body,
                                     headers=self._lease_headers(), allow_redirects=False) as response:
             if response.status != 200:
                 raise PermissionError("Gateway refused the saved Worker model")

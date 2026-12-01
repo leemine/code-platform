@@ -8166,11 +8166,17 @@ class JiuWenSwarmDeepAdapter:
         from jiuwenswarm.server.runtime.model_compiler_adapter import build_model_from_selection
         from jiuwenswarm.server.runtime.model_routing_registry import ModelExecutionContext, ModelSelectionResolver
 
-        selection_type, selection_id, *route_parts = requested.split(":", 2)
-        selection = ModelSelection(
-            type=selection_type, id=selection_id, route_id=route_parts[0] if route_parts else None,
-        )
-        resolved = ModelSelectionResolver().resolve(selection, ModelExecutionContext(can_access=can_access))
+        from gateway.common.worker_model_reference import PREFIX, reference
+        if requested.startswith("model:" + PREFIX):
+            from jiuwenswarm.agents.harness.team import get_team_manager
+            model = reference({"type": "model", "id": requested.removeprefix("model:")})
+            resolved = get_team_manager().resolve_worker_model(getattr(self, "_parent_session_id", None), model)
+        else:
+            selection_type, selection_id, *route_parts = requested.split(":", 2)
+            selection = ModelSelection(
+                type=selection_type, id=selection_id, route_id=route_parts[0] if route_parts else None,
+            )
+            resolved = ModelSelectionResolver().resolve(selection, ModelExecutionContext(can_access=can_access))
         fingerprint = hashlib.sha256(resolved.model_dump_json().encode()).hexdigest()
         cache = getattr(self, "_stable_selection_cache", {})
         cached = cache.get(requested)

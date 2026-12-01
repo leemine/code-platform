@@ -666,3 +666,35 @@ def test_team_manual_route_without_routing_stays_a_single_model(monkeypatch: pyt
 
     assert compiled.model_client_config.intelli_router is None
     assert compiled.model_request_config.model_name == "model-two"
+
+def test_workbench_managed_team_uses_only_its_worker_bridge(monkeypatch):
+    from types import SimpleNamespace
+    from jiuwenswarm.agents.harness.team import team_manager as manager
+    monkeypatch.setattr(manager, "get_config", lambda: {"modes": {"team": {**_team_config(), "external_cli_agents": ["codex", "claude"]}}})
+    selected = {"type": "model", "id": "workbench-managed:deepseek-v4.1-flash"}
+    with pytest.raises(PermissionError, match="active Worker binding"):
+        TeamManager._load_team_spec("session", model_selection=selected)
+    bridge = SimpleNamespace(url="http://127.0.0.1:43210/v1", password="local-bridge")
+    spec = TeamManager._load_team_spec("session", model_selection=selected, worker_bridge=bridge)
+    assert [(v.model_name, v.api_base_url) for v in spec.model_pool] == [("deepseek-v4.1-flash", bridge.url)]
+    assert spec.leader.model_name == "deepseek-v4.1-flash"
+    assert not spec.external_cli_agents
+    assert spec.agents["teammate"].model.model_request_config.model_name == "deepseek-v4.1-flash"
+
+def test_native_code_bootstrap_keeps_managed_id_and_session_boundary(monkeypatch):
+    from types import SimpleNamespace
+    from jiuwenswarm.agents.harness.team import team_manager
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+    from jiuwenswarm.server.runtime import model_compiler_adapter
+
+    manager = TeamManager()
+    manager._worker_model_bridges["bound"] = SimpleNamespace(url="http://127.0.0.1:1234/v1", password="lease")
+    monkeypatch.setattr(team_manager, "_team_manager", manager)
+    monkeypatch.setattr(model_compiler_adapter, "build_model_from_selection", lambda resolved: resolved)
+    adapter = SimpleNamespace(_parent_session_id="bound")
+    selected = "model:workbench-managed:deepseek-v4.1-flash"
+    model = JiuWenSwarmDeepAdapter._resolve_stable_model(adapter, selected)
+    assert model.model_name == "deepseek-v4.1-flash" and model.api_base == manager._worker_model_bridges["bound"].url
+    adapter._parent_session_id = "other"
+    with pytest.raises(PermissionError, match="authorized session"):
+        JiuWenSwarmDeepAdapter._resolve_stable_model(adapter, selected)

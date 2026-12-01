@@ -327,6 +327,7 @@ async def test_room_checklist_api_scopes_actor_room_and_rechecks_ai_sources():
 
 @pytest.mark.asyncio
 async def test_template_confirmation_binds_saved_executor_and_rechecks_pilot_and_actor():
+    from fastapi import HTTPException
     settings = {"checklist_rooms": ["pilot"], "execution_template_rooms": ["pilot"]}
     api = TicketAPI(SimpleNamespace(settings=settings), "http://testserver")
     api._owner = AsyncMock(return_value="member")
@@ -346,6 +347,14 @@ async def test_template_confirmation_binds_saved_executor_and_rechecks_pilot_and
         assert (blocked.status_code, blocked.json()["detail"]) == (400, "TEAM_DISPATCH_NOT_AVAILABLE")
         assert [call.kwargs["action"] for call in api._call.await_args_list] == ["prepare_template", "template_launch_context"]
 
+        settings["native_team_rooms"] = ["pilot"]
+        api._call.side_effect = [{"execution": {"mode": "team"}}, {"id": "scoped"}]
+        assert (await client.post(path, json=resume)).json() == {"id": "scoped"}
+        assert api._call.await_args.kwargs["execution"] == {"mode": "team", "managedTeam": True, "dispatchMode": "scheduled"}
+        for other in (None, "elsewhere"):
+            with pytest.raises(HTTPException, match="TEAM_DISPATCH_NOT_AVAILABLE"):
+                api.workbench.team_execution(room_id=other)
+        settings.pop("native_team_rooms")
         settings.update(native_team=True, team_dispatch_mode="scheduled")
         api._call.side_effect = [{"execution": {"mode": "team"}}, {"id": "trigger"}]
         assert (await client.post(path, json=resume)).json() == {"id": "trigger"}

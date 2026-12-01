@@ -114,3 +114,5 @@ A named template preview shows the selected expert’s display name. After deliv
 Open the affected ticket from its Workbench topic or room and inspect the latest confirmed report alongside the specific request awaiting confirmation. The owner can send a fresh instruction on the same single-agent Code ticket and Worker session when that exact input has a durable error boundary without intervening activity. Incomplete evidence, unsupported Workers, and ambiguous effects leave the stop action available. Stopping uncertain assistance after the primary delivery preserves that delivery. Reviewing, continuing, and stopping a ticket do not publish room receipts.
 
 Add the pilot room ID to `superagent.ticket_review_rooms`. The list defaults to empty and accepts only receipt-enabled rooms.
+
+Set `native_team_rooms` to a subset of `execution_template_rooms` and managed Worker model rooms to run room templates through Native Team. Each ticket operation uses the Gateway model grant. This setting leaves the main chat Team switch independent.
