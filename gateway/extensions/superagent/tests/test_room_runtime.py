@@ -150,3 +150,41 @@ async def test_unready_room_leaves_intent_retryable_without_creating_session():
     verify.assert_awaited_once_with(op)
     sidecar.call.assert_awaited_once_with("defer", {"operation_id": "pending", "wait_for_runtime": True})
     executor.create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_failed_pm_start_requires_exact_history_on_assigned_worker(runtime, room, tmp_path, monkeypatch):
+    import json
+
+    plugin, _, _ = runtime
+    op, sid = "f" * 32, "web_a1_b2"
+    proof = {"operation": op, "session": sid}
+    pm = {"failedStartCandidate": op, "sessionId": sid}
+    history = tmp_path / "history.jsonl"
+    from jiuwenswarm.server.runtime.session import session_metadata, session_history
+    from jiuwenswarm.server.runtime.agent_adapter.providers import session_recovery
+    monkeypatch.setattr(session_history, "get_read_history_path", lambda _: history)
+    binding = {"session_id": sid, "user_id": "alice", "project_id": room["project"], "work_mode": "code",
+               "execution_provider": "opencode-direct", "project_dir": str(tmp_path)}
+    monkeypatch.setattr(session_metadata, "get_session_metadata", lambda *args, **kwargs: binding)
+    monkeypatch.setattr(session_recovery, "load", lambda *args: None)
+    rows = [{"role":"user", "request_id":op, "id":op+":user"},
+            {"role":"assistant", "request_id":op, "id":op+":request_completed", "feedback_only":True,
+             "event_type":"chat.request_completed", "status":"error", "timestamp":1.0}]
+    original = "".join(json.dumps(row) + "\n" for row in rows)
+    history.write_text(original)
+    receipt = await room_runtime.prepare_room_runtime(plugin, "alice", room)
+    plugin.service.sidecar.call.return_value = {"room":room, "receipt":receipt}
+    assert await room_runtime.confirm_failed_pm_start(plugin, "alice", room["id"], pm) == proof
+    for body in [original.replace('"error"', '"success"'), original.replace(op, "a"*32),
+                 original.splitlines()[0] + "\n", original + json.dumps({"event_type":"chat.tool_call"})+"\n"]:
+        history.write_text(body)
+        with pytest.raises(HTTPException) as err:
+            await room_runtime.confirm_failed_pm_start(plugin, "alice", room["id"], pm)
+        assert err.value.status_code == 409
+    history.write_text(original)
+    binding["user_id"] = "another"
+    assert not worker._failed_first_turn(proof, "alice", room["project"])
+    binding["user_id"] = "alice"
+    monkeypatch.setattr(session_recovery, "load", lambda *args: {"native_id":"active"})
+    assert not worker._failed_first_turn(proof, "alice", room["project"])

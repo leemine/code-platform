@@ -790,6 +790,13 @@ class WorkbenchAPI:
             options = {}
             if room.get("configurationVersion"):
                 options["configuration_version"] = room["configurationVersion"]
+            pm = room.get("pm") or {}
+            if not start and pm.get("state") == "uncertain" and pm.get("failedStartCandidate"):
+                from gateway.extensions.superagent.room_runtime import confirm_failed_pm_start
+                models = getattr(self.tickets.plugin.service, "worker_models", None)
+                if not models or not models.granted(owner, room_id):
+                    raise HTTPException(409, "EXECUTION_UNCERTAIN")
+                options["failed_start"] = await confirm_failed_pm_start(self.tickets.plugin, owner, room_id, pm)
             if start:
                 options["execution"] = self.room_execution(room, PM_ID)
                 facts = self.loan_evidence(room)

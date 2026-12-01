@@ -184,3 +184,22 @@ async def test_historical_native_session_requires_exact_gateway_model(monkeypatc
     assert session.workbench_model == model.model_id
     assert session.model_revision == session_recovery.revision(resolved_model_binding(model))
     assert session.native_id == "native-original" and session.swarm_id == "worker-original"
+
+
+def test_private_catalog_is_scoped_and_protected(tmp_path):
+    model = {"model_id":"fixture", "model_client_config":{"client_provider":"OpenAI",
+             "model_name":"demo", "api_base":"https://example.invalid/v1", "api_key":"fixture-key"}}
+    private = tmp_path / "catalog.json"
+    private.write_text(json.dumps({"models":{"defaults":[model]}}))
+    private.chmod(0o600)
+    grant = tmp_path / "grants.json"
+    grant.write_text(json.dumps({"loan":["owner"]}))
+    policy = {"model_id":"fixture","rooms":["loan"],"canary_actors":["owner"],
+              "grants_file":str(grant),"catalog_file":str(private)}
+    issuer = WorkerModels(policy, None, None, "project")
+    assert issuer.selection == {"type":"model","id":"workbench-managed:demo"}
+    assert issuer.granted("owner","loan") and not issuer.granted("owner","elsewhere")
+    assert not issuer.granted("member","loan")
+    private.chmod(0o644)
+    with pytest.raises(PermissionError):
+        issuer._model()

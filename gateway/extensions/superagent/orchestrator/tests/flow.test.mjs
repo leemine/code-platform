@@ -985,6 +985,26 @@ test('monthly member nomination is public, owner authorized, idempotent and boun
     assert.equal(work.owner, 'alice');
     assert.equal(work.ticketId, ticket.ticketId);
     assert.equal(work.monthlyRoomId, room.id);
+    assert.equal(work.modelRoom, room.id);
+    await c('bound', { operation_id: work.id, session_id: 'monthly-pm', project_dir: home, project_scope: 'loan' });
+    const grant = { operation_id: work.id, owner: 'alice', room_id: room.id, session_id: 'monthly-pm', project_scope: 'loan' };
+    assert.equal(await c('worker_model_allowed', grant), true);
+    for (const wrong of [{owner: 'bob'}, {room_id: 'other'}, {session_id: 'other'}, {project_scope: 'other'}]) {
+      assert.equal(await c('worker_model_allowed', {...grant, ...wrong}), false);
+    }
+
+    await c('uncertain', {operation_id:work.id});
+    const follow = {...actor, operation_id:randomUUID(), configuration_version:room.configurationVersion, text:'请继续澄清通知时点'};
+    const proof = {operation:work.id,session:'monthly-pm'};
+    await assert.rejects(c('workbench_room_pm_followup',follow),/EXECUTION_UNCERTAIN/);
+    await assert.rejects(c('workbench_room_pm_followup',{...follow,failed_start:{...proof,session:'other'}}),/EXECUTION_UNCERTAIN/);
+    await c('workbench_room_pm_followup',{...follow,failed_start:proof});
+    const next = await c('claim',{kind:'worker'});
+    assert.equal(next.kind,'deliver');
+    assert.equal(next.ticketId,work.ticketId);
+    assert.equal(next.session_id,'monthly-pm');
+    assert.equal(next.modelRoom,room.id);
+    assert.notEqual(next.id,work.id);
     await assert.rejects(c('workbench_room_reserve', { ...create, room_id: room.id, operation_id: randomUUID(),
       expected_version: room.configurationVersion }), /CONFLICT/);
     assert.equal((await c('workbench_room', peer)).pm, undefined);

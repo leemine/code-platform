@@ -119,8 +119,11 @@ class SuperAgentPlugin(ApplicationPluginExtension):
             policy = self.settings.get("worker_model")
             if policy is not None:
                 from gateway.extensions.superagent.worker_models import WorkerModels
-                if not isinstance(policy.get("rooms"), list) or not set(policy["rooms"]).issubset(
-                        self.settings.get("scoped_trial_rooms", [])):
+                monthly = policy.get("monthly_rooms", [])
+                if not isinstance(monthly, list) or not all(isinstance(room, str) and room for room in monthly):
+                    raise ValueError("Invalid monthly Worker model rooms")
+                allowed_rooms = set(self.settings.get("scoped_trial_rooms", [])) | set(monthly)
+                if not isinstance(policy.get("rooms"), list) or not set(policy["rooms"]).issubset(allowed_rooms):
                     raise ValueError("Managed Worker models require scoped rooms")
                 if "canary_actors" in policy:
                     actors = policy["canary_actors"]
