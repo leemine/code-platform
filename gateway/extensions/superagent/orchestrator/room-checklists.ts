@@ -81,8 +81,9 @@ export class RoomChecklists {
   private reviewReport(ticket?: Ticket) {
     const assignment = ticket && latestAssignment(ticket)
     const report = assignment?.report
-    if (!assignment || report?.state !== 'ready') return
-    return { version: key('template-report', ticket!.id, assignment.id, report.at, report.summary), summary: report.summary }
+    if (!ticket || !assignment || report?.state !== 'ready') return
+    return { version: key('template-report', ticket.id, assignment.id, report.at, report.summary), summary: report.summary,
+      executor: this.store.boundExpert(ticket) }
   }
 
   private preview(room: Room, membership: string, data: Data) {

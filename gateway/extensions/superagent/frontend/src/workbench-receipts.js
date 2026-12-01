@@ -197,8 +197,9 @@ __def('js/workbench-receipts.js', function (exports, __req) {
           <small>${esc(receipt.author)} · ${esc(receipt.at)}</small>${extract(receipt)}</article>`
         : `<article class="workbench-receipt-item">
         <strong>${esc(receipt.title)}</strong><small>${receipt.kind === 'assist' ? '协助结果' : '主执行结果'}</small>
+        ${__req('js/workbench-experts.js').executorLine(current.room, experts(), receipt.executor)}
         <p>${esc(receipt.summary)}</p><small>工单 ${esc(receipt.ticketId)} · ${esc(receipt.at)}</small>
-        ${current.trialEnabled && experts?.().length ? `<button class="btn sm" data-receipt-action="trial" data-receipt-id="${esc(receipt.id)}">基于回执独立试算</button>` : ''}
+        ${current.trialEnabled && experts().some(item => item.executable) ? `<button class="btn sm" data-receipt-action="trial" data-receipt-id="${esc(receipt.id)}">基于回执独立试算</button>` : ''}
         ${receipt.canView ? `<button class="btn sm" data-receipt-action="view" data-receipt-id="${esc(receipt.id)}">查看 Worker 会话</button>` : ''}
         ${extract(receipt)}${canManage && receipt.grantedMembers ? renderGrants(current, receipt) : ''}</article>`).join('')}
         ${current.receiptCursor != null ? '<button class="btn sm ghost" data-receipt-action="more-receipts">更多已发布回执</button>' : ''}`;
@@ -249,7 +250,7 @@ __def('js/workbench-receipts.js', function (exports, __req) {
         return;
       }
       if (action.receiptAction === 'trial' && receipt && receipt.kind !== 'personal-summary') {
-        const options = experts();
+        const options = experts().filter(item => item.executable);
         const editor = document.createElement('form');
         editor.innerHTML = `<h3>个人试算</h3><label>引用群回执原文<textarea name="excerpt" required maxlength="8000">${esc(receipt.summary.slice(0,8000))}</textarea></label>
           <label>试算要求<textarea name="task" required maxlength="12000"></textarea></label>

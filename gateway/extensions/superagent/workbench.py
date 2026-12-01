@@ -253,7 +253,7 @@ class Catalog:
             "useCases": [{key: value for key, value in item.items() if key != "body"}
                          for item in self.cases.values()],
             "experts": [{**{key: value for key, value in item.items() if key not in {"procedure", "key"}},
-                         "skill": item["title"]} for item in self.experts],
+                         "profileVersion": item["key"], "skill": item["title"]} for item in self.experts],
         }
 
     def section(self, reference):
@@ -708,6 +708,10 @@ class WorkbenchAPI:
             if body.action == "list" and room_id not in self.tickets.plugin.settings.get("checklist_recommendation_rooms", ()):
                 data = {}
             result = await call(body.action, data)
+            if body.action == "list" and room_id not in self.tickets.plugin.settings.get("execution_template_rooms", ()):
+                for draft in result.get("drafts", ()):
+                    if draft.get("reviewReport"):
+                        draft["reviewReport"].pop("executor", None)
         return JSONResponse(result, headers={"Cache-Control": "private, no-store", "Vary": "Cookie"})
 
     async def project_room(self, request: Request):
@@ -758,6 +762,11 @@ class WorkbenchAPI:
                     result = {"enabled": False, "canPublish": False, "receipts": [], "nextCursor": None}
                 else:
                     result = await handler(request, actor, room_id)
+                    if room_id not in self.tickets.plugin.settings.get("execution_template_rooms", ()):
+                        for receipt in result.get("receipts", ()):
+                            receipt.pop("executor", None)
+                        if result.get("receipt"):
+                            result["receipt"].pop("executor", None)
             except HTTPException as error:
                 error.headers = {**(error.headers or {}), **headers}
                 raise

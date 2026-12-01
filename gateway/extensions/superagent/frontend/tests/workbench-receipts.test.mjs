@@ -12,7 +12,7 @@ const alpha = base + '/alpha';
 
 function fixture() {
   const candidates = [{ operationId: 'work-main', ticketId: 'ticket-1', title: '主执行回执', kind: 'primary', summary: '主执行摘要', at: '测试时间' },
-    { operationId: 'work-assist', ticketId: 'ticket-1', title: '协助回执', kind: 'assist', summary: '协助的公开摘要', at: '测试时间' }];
+    { operationId: 'work-assist', ticketId: 'ticket-1', title: '协助回执', kind: 'assist', summary: '协助的公开摘要', executor:{id:'w-review',version:'wb-review-v1'}, at: '测试时间' }];
   const receipts = new Map();
   const requests = [];
   let grantVersion = 'lease-1';
@@ -42,7 +42,7 @@ function fixture() {
       requests.push(request);
       if (settings.signedOut) return Response.json({ detail: 'AUTHENTICATION_REQUIRED' }, { status: 401 });
       if (url.pathname === '/workbench/room') return Response.json(url.searchParams.get('view') === 'catalog'
-        ? { assets: [], experts: [], useCases: [] } : []);
+        ? { assets: [], experts: [{id:'w-review',name:'岩评',profileVersion:'wb-review-v1'}], useCases: [] } : []);
       if (url.pathname === base) return Response.json([{ id: 'alpha', title: '回执测试室' }, { id: 'beta', title: '未灰度房间' }]);
       if (url.pathname === alpha || url.pathname === base + '/beta') {
         return Response.json({ id: url.pathname.split('/').at(-1), title: '回执测试室', owner: 'alice', actor,
@@ -165,6 +165,7 @@ test('owner publishes the selected receipt and fences individual grant/revoke op
   assert.deepEqual(protocol.requests.find(request => request.route === alpha + '/receipts' && request.payload).payload,
     { ticketId: 'ticket-1', operationId: 'work-assist' });
   assert.ok(owner.get('[data-receipt-action="view"][data-receipt-id="receipt-work-assist"]'));
+  assert.match(owner.get('.workbench-receipt-item').textContent,/实际执行：岩评 · wb-review-v1/);
   const access = '[data-receipt-action="access"][data-member-id="bob"]';
   protocol.settings.failGrantOnce = true;
   owner.get(access).click();
@@ -354,4 +355,40 @@ test('a template member previews before dispatch and retries an interrupted conf
   assert.deepEqual(attempts[0],attempts[1]);
   assert.ok(attempts[0].command);
   assert.equal(attempts[0].confirmation,'confirmed-preview');
+});
+
+test('named preview and historical reports resolve separate versioned identities', async t => {
+  const protocol = fixture();
+  const originalFetch = protocol.fetch.bind(protocol);
+  const definition = {title:'重复到账复核', inputs:['流水'], steps:['复核'], execution:{mode:'code',expertId:'w-review'}, reviewerRole:'owner'};
+  const reports = [{id:'w-review',version:'wb-review-v1'}, {id:'w-review',version:'retired-v0'}, undefined];
+  protocol.fetch = async (actor,path,options) => {
+    const route = new URL(path,origin).pathname;
+    if (route === alpha) return Response.json({id:'alpha',actor,owner:'alice',members:[],tickets:[],
+      configuration:{assets:[],experts:[{id:'w-review',name:'本群<复核>',profileVersion:'room-v2',skills:['qa']}]},
+      checklistsEnabled:true,executionTemplatesEnabled:true});
+    if (route !== alpha + '/checklists') return originalFetch(actor,path,options);
+    const {action} = JSON.parse(options.body);
+    if (action === 'list_templates') return Response.json({templates:[{id:'template',definition}]});
+    if (action === 'preview_template') return Response.json({...definition, inputs:[{label:'流水',value:'T1'}],
+      reviewer:'alice',checks:[],confirmation:'confirmed'});
+    assert.equal(action,'list');
+    return Response.json({assets:[],candidates:[],drafts:reports.map((executor,i)=>({id:String(i),trigger:'sent',
+      task:'复核',version:'checklist',reviewReport:{summary:'已复核',executor}}))});
+  };
+  const ui = openWorkbench(t,protocol,'bob');
+  const button = name => ui.get('[data-action="' + name + '"]');
+  await waitFor(() => ui.get('[data-wb="room-checklists"]'));
+  ui.get('[data-wb="room-checklists"]').click();
+  await waitFor(() => button('template-fill'));
+  const text = ui.get('dialog').textContent;
+  assert.match(text,/实际执行：岩评 · wb-review-v1/);
+  assert.match(text,/实际执行：w-review · retired-v0/);
+  assert.equal(text.split('实际执行：').length-1,2);
+  button('template-fill').click();
+  ui.get('[name="input0"]').value='T1';
+  button('template-preview').click();
+  await waitFor(() => button('confirm_template'));
+  assert.match(ui.get('dialog').textContent,/执行专家：本群<复核>/);
+  assert.equal(ui.get('dialog').innerHTML.includes('<复核>'),false);
 });

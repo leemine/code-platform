@@ -75,7 +75,8 @@ __def('js/workbench-checklists.js', function (exports, __req) {
               btn(row.template ? 'resume_template' : 'send','确认派发这张新工单',row.id) : '') +
             (!row.trigger && row.actor === room.actor ? btn('discard','撤销本次采用',row.id) : '') +
             (row.ticketId ? '<p>工单 ' + esc(row.ticketId) + '</p>' : '') +
-            (row.reviewReport ? '<h4>Worker 交付摘要</h4><p>' + esc(row.reviewReport.summary) + '</p>' : '') +
+            (row.reviewReport ? '<h4>Worker 交付摘要</h4>' +
+              __req('js/workbench-experts.js').executorLine(room, options().experts, row.reviewReport.executor) + '<p>' + esc(row.reviewReport.summary) + '</p>' : '') +
             ((row.canSign ?? state.decider) && row.ready && !row.feedback ? (row.items || []).map((i,k) => '<label>' + esc(i.action) +
               '<select name="result' + k + '"><option value="">选择结果</option><option value="pass">通过</option><option value="fail">发现问题</option><option value="not-applicable">不适用</option></select></label>').join('') +
               field('note','实际结果与发现') + btn('feedback','保存验收反馈',row.id) : '') +

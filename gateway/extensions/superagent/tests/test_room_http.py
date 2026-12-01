@@ -173,6 +173,36 @@ async def test_trial_and_summary_endpoints_bind_authenticated_actor_and_room():
 
 
 @pytest.mark.asyncio
+async def test_expert_attribution_rollout_preserves_receipts_outside_template_rooms():
+    settings = {"worker_receipt_rooms": ["pilot", "existing"], "execution_template_rooms": ["pilot"]}
+    api = TicketAPI(SimpleNamespace(settings=settings), "http://testserver")
+    api._owner = AsyncMock(return_value="member")
+    api._call = AsyncMock(side_effect=lambda *a, **kw: {
+        "receipts": [{"summary": "delivered", "executor": {"id": "review", "version": "v1"}}],
+    })
+    app = FastAPI()
+    for route in api.workbench.routes():
+        app.add_api_route(route.path, route.endpoint, methods=list(route.methods))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        for room in ("pilot", "existing"):
+            response = await client.get(f"/api/superagent/v1/workbench/projects/{room}/receipts")
+            assert response.is_success
+            receipt, = response.json()["receipts"]
+            assert receipt["summary"] == "delivered"
+            assert ("executor" in receipt) == (room == "pilot")
+
+
+def test_expert_directory_exposes_display_version_matching_worker_profile(workbench_catalog_assets):
+    api = TicketAPI(SimpleNamespace(settings={"expert_skills": {"w-review": ["qa"]}}), "http://testserver")
+    directory = api.workbench.catalog.directory()
+    reviewer = next(expert for expert in directory["experts"] if expert["id"] == "w-review")
+    selected = api.workbench.expert_execution("w-review")["expert"]
+    assert reviewer["name"] == "岩评"
+    assert reviewer["profileVersion"] == selected["version"] == "wb-review-v1"
+    assert "procedure" not in reviewer and "instructions" not in reviewer
+
+
+@pytest.mark.asyncio
 async def test_product_manager_binding_and_versioned_dispatch(workbench_catalog_assets):
     from gateway.extensions.superagent.workbench import PM_ANALYSIS_SKILL, PM_TEMPLATE
 

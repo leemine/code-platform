@@ -58,7 +58,7 @@ export class RoomReceipts {
       kind: assist ? 'assist' : 'primary' }
     const stamp = key('worker-receipt-source', room.project, room.owner, source.sessionId, source.topicId, ticketId,
       operation.id, operation.assignmentId ?? '', report.at, report.summary)
-    return { brief, sessionId: source.sessionId, topicId: source.topicId, stamp }
+    return { brief, sessionId: source.sessionId, topicId: source.topicId, stamp, executor: this.store.boundExpert(ticket, assist ? operation : undefined) }
   }
 
   candidates(room: Room, params: Params) {
@@ -101,11 +101,12 @@ export class RoomReceipts {
     }
     const source = this.binding(room, receipt)
     const { roomId: _, sourceStamp: __, ...publicFields } = receipt
+    const executor = source?.executor
     const owner = room.owner === actor
     const canView = Boolean(source && (owner || this.access(room, source.sessionId, actor).grant.active))
-    if (!owner || !source) return { ...publicFields, canView }
+    if (!owner || !source) return { ...publicFields, executor, canView }
     const members = room.members.map(member => this.access(room, source.sessionId, member.id).grant)
-    return { ...publicFields, canView, grantedMembers: members.filter(grant => grant.active).map(grant => grant.viewer),
+    return { ...publicFields, executor, canView, grantedMembers: members.filter(grant => grant.active).map(grant => grant.viewer),
       accessVersions: Object.fromEntries(members.map(grant => [grant.viewer, grant.version])) }
   }
 
