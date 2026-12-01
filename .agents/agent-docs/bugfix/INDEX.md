@@ -9,7 +9,7 @@ generated: true
 
 由 sync_documents.py 从文档 frontmatter 自动生成；请修改源文档后重新生成，不手工维护。
 
-共 37 篇文档，按模块分组；跨模块文档在各相关分组展示，总数按文档去重。
+共 38 篇文档，按模块分组；跨模块文档在各相关分组展示，总数按文档去重。
 
 ## 模块导航
 
@@ -24,7 +24,7 @@ generated: true
 | [deploy/web](#module-7) | 1 |
 | [desktop](#module-8) | 3 |
 | [docs](#module-9) | 1 |
-| [gateway](#module-10) | 2 |
+| [gateway](#module-10) | 3 |
 | [gateway/channel_manager/im_platforms/xiaoyi](#module-11) | 1 |
 | [gateway/common](#module-12) | 2 |
 | [gateway/extensions/data_sync](#module-13) | 1 |
@@ -131,6 +131,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 模块 | 代码文件 | 关联 D |
 |---|---|---|---|---|---|---|
 | [B-20261126-1540-cloud-workspace-recovery](gateway/B_20261126_1540_cloud-workspace-recovery.md) | B | 云工作区旧 Worker 回收对账和重试 | leemine | gateway, deploy/cloud-workspace, jiuwenswarm/channels/web | deploy/cloud-workspace/physical_resources.py, gateway/extensions/agentos/agentos_router/router_client.py, gateway/extensions/cloud_workspace/extension.py, gateway/services/cloud_environments.py, jiuwenswarm/channels/web/frontend/src/features/cloudWorkspace/CloudWorkspaceGate.tsx, jiuwenswarm/channels/web/frontend/tests/cloudWorkspace.test.mjs, tests/unit_tests/cloud_workspace/test_physical_resources.py, tests/unit_tests/cloud_workspace/test_cloud_workspace.py | 无独立 D：复用 Gateway ensure、已有物理确认接口及持久工作区。 |
+| [B-20261201-0809-worker-history-cold-read](gateway/B_20261201_0809_worker-history-cold-read.md) | B | Gateway 重启后从群回执读取原 Worker 会话 | leemine | gateway | gateway/extensions/agentos/agentos_router/router_client.py, gateway/services/cloud_instance_policy.py, tests/unit_tests/cloud_workspace/test_cold_worker_history.py | 无独立 D：沿用群回执的只读授权、元戎物理绑定和 Front RPC 角色。 |
 | [B_20261126_1123_cloud-cron-account-model](gateway/B_20261126_1123_cloud-cron-account-model.md) | B | 云端定时任务解析账号模型 | leemine | gateway | gateway/cron/controller.py, gateway/runtime/cron/cron_job_mutations.py | 无独立 D：复用既有 E2A 模型目录、定时任务模型选择和账户授权契约。 |
 
 <a id="module-11"></a>

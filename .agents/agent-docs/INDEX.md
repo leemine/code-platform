@@ -9,7 +9,7 @@ generated: true
 
 由 sync_documents.py 从文档 frontmatter 自动生成；请修改源文档后重新生成，不手工维护。
 
-共 89 篇文档，按模块分组；跨模块文档在各相关分组展示，总数按文档去重。
+共 90 篇文档，按模块分组；跨模块文档在各相关分组展示，总数按文档去重。
 
 ## 模块导航
 
@@ -28,7 +28,7 @@ generated: true
 | [deploy/web](#module-11) | 1 |
 | [desktop](#module-12) | 4 |
 | [docs](#module-13) | 1 |
-| [gateway](#module-14) | 11 |
+| [gateway](#module-14) | 12 |
 | [gateway/channel_manager/im_platforms/xiaoyi](#module-15) | 1 |
 | [gateway/channel_manager/web](#module-16) | 1 |
 | [gateway/common](#module-17) | 4 |
@@ -205,6 +205,7 @@ generated: true
 | [F_20261122_0132_managed-codex](features/F_20261122_0132_managed-codex.md) | F | 元戎托管的独立 Codex 执行容器 | leemine | gateway, deploy/cloud-workspace, jiuwenswarm/server/runtime/agent_adapter | gateway/services/cloud_codex_pool.py, gateway/services/cloud_codex_relay.py, gateway/services/managed_codex_models.py, deploy/cloud-workspace/physical_resources.py, deploy/cloud-workspace/Dockerfile.codex, deploy/cloud-workspace/codex_stdio_bridge.py, jiuwenswarm/server/runtime/agent_adapter/providers/codex.py | 无独立 D：用户确认独立 Codex 接入、逐节点发布及灰度任务。宿主契约续写 S_01_cloud-account-instance。 |
 | [F_20261122_1125_provider-relay-tls](features/F_20261122_1125_provider-relay-tls.md) | F | 统一 Worker 的 Provider 中继与 CA 信任 | leemine | gateway, deploy/cloud-workspace, jiuwenswarm/server/runtime/agent_adapter | gateway/extensions/cloud_workspace/config.py, gateway/services/cloud_workspace_assembly.py, gateway/services/cloud_instance_policy.py, gateway/common/security/provider_relay_tls.py, jiuwenswarm/server/runtime/agent_adapter/providers/opencode.py, jiuwenswarm/server/runtime/agent_adapter/providers/codex_managed_stdio.py | 无独立 D：用户在 OpenCode 与 Codex 独立部署验证后确认统一中继和 CA，先在隔离元戎验收。 |
 | [B-20261126-1540-cloud-workspace-recovery](bugfix/gateway/B_20261126_1540_cloud-workspace-recovery.md) | B | 云工作区旧 Worker 回收对账和重试 | leemine | gateway, deploy/cloud-workspace, jiuwenswarm/channels/web | deploy/cloud-workspace/physical_resources.py, gateway/extensions/agentos/agentos_router/router_client.py, gateway/extensions/cloud_workspace/extension.py, gateway/services/cloud_environments.py, jiuwenswarm/channels/web/frontend/src/features/cloudWorkspace/CloudWorkspaceGate.tsx, jiuwenswarm/channels/web/frontend/tests/cloudWorkspace.test.mjs, tests/unit_tests/cloud_workspace/test_physical_resources.py, tests/unit_tests/cloud_workspace/test_cloud_workspace.py | 无独立 D：复用 Gateway ensure、已有物理确认接口及持久工作区。 |
+| [B-20261201-0809-worker-history-cold-read](bugfix/gateway/B_20261201_0809_worker-history-cold-read.md) | B | Gateway 重启后从群回执读取原 Worker 会话 | leemine | gateway | gateway/extensions/agentos/agentos_router/router_client.py, gateway/services/cloud_instance_policy.py, tests/unit_tests/cloud_workspace/test_cold_worker_history.py | 无独立 D：沿用群回执的只读授权、元戎物理绑定和 Front RPC 角色。 |
 | [B_20261126_1123_cloud-cron-account-model](bugfix/gateway/B_20261126_1123_cloud-cron-account-model.md) | B | 云端定时任务解析账号模型 | leemine | gateway | gateway/cron/controller.py, gateway/runtime/cron/cron_job_mutations.py | 无独立 D：复用既有 E2A 模型目录、定时任务模型选择和账户授权契约。 |
 | [S-02-code-workspace-entry](specs/gateway/S_02_code-workspace-entry.md) | S | Code 工作区入口与目录操作 | leemine | gateway, jiuwenswarm/server, jiuwenswarm/channels/web | gateway/routing/workspace_locations.py, jiuwenswarm/server/runtime/gateway_adapter/project_workspace.py | — |
 | [S_01_cloud-account-instance](specs/gateway/S_01_cloud-account-instance.md) | S | 云账号与原实例链契约 | leemine | gateway, server/front | gateway/services/cloud_environments.py, gateway/services/cloud_instance_policy.py, gateway/services/cloud_opencode_pool.py, gateway/services/cloud_opencode_relay.py, gateway/services/cloud_codex_pool.py, gateway/services/cloud_codex_relay.py, gateway/auth/account_authenticator.py, gateway/extensions/agentos/agentos_router/router_client.py, gateway/common/security/service_auth.py, gateway/common/security/provider_relay_tls.py | — |
