@@ -516,12 +516,17 @@ class WorkbenchAPI:
     def _receipts_enabled(self, room_id):
         return room_id in self.tickets.plugin.settings.get("worker_receipt_rooms", ())
 
+    def _trial_enabled(self, room_id):
+        return room_id in self.tickets.plugin.settings.get("scoped_trial_rooms", ())
+
     def _receipt_route(self, handler):
         async def endpoint(request: Request):
             headers = {"Cache-Control": "private, no-store"}
             try:
                 actor = await self._room_actor(request)
                 room_id = request.path_params["room_id"]
+                if handler in (self.personal_trial, self.room_route, self.share_summary) and not self._trial_enabled(room_id):
+                    raise HTTPException(404, detail="NOT_FOUND")
                 if not self._receipts_enabled(room_id):
                     if handler != self.receipts or request.method != "GET":
                         raise HTTPException(404, detail="NOT_FOUND")
@@ -550,7 +555,7 @@ class WorkbenchAPI:
         page = self._receipt_query(request, ReceiptListPage)
         result = await self.tickets._call("workbench_room_receipts", actor, room_id=room_id,
                                           **page.model_dump(exclude_none=True))
-        return {**result, "enabled": True}
+        return {**result, "enabled": True, "trialEnabled": self._trial_enabled(room_id)}
 
     async def personal_trial(self, request, actor, room_id):
         data = await self.tickets._body(request, PersonalTrial)

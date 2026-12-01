@@ -64,7 +64,7 @@ function fixture() {
           receipts.set('receipt-' + item.operationId, item);
           return Response.json({ receipt: receiptView(item, actor) });
         }
-        return Response.json({ enabled: true, canPublish: actor === 'alice', nextCursor: null,
+        return Response.json({ enabled: true, trialEnabled: true, canPublish: actor === 'alice', nextCursor: null,
           receipts: Array.from(receipts.values(), item => receiptView(item, actor)) });
       }
       const [, id, action] = url.pathname.slice((alpha + '/receipts/').length - 1).split('/');

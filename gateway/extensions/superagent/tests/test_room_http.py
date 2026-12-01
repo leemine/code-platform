@@ -144,7 +144,7 @@ async def test_rollout_requires_an_explicit_room_id():
 
 @pytest.mark.asyncio
 async def test_trial_and_summary_endpoints_bind_authenticated_actor_and_room():
-    plugin = SimpleNamespace(settings={"worker_receipt_rooms": ["pilot"], "expert_skills": {"w-review": ["qa"]}})
+    plugin = SimpleNamespace(settings={"worker_receipt_rooms": ["pilot", "receipt-only"], "scoped_trial_rooms": ["pilot"], "expert_skills": {"w-review": ["qa"]}})
     api = TicketAPI(plugin, "http://testserver")
     api._owner = AsyncMock(return_value="member")
     api._call = AsyncMock(return_value={})
@@ -168,4 +168,5 @@ async def test_trial_and_summary_endpoints_bind_authenticated_actor_and_room():
             api._call.reset_mock()
             assert (await client.post(base + "pilot/" + action, json={**payload, "owner": "someone"})).status_code == 400
             assert (await client.post(base + "other/" + action, json=payload)).status_code == 404
+            assert (await client.post(base + "receipt-only/" + action, json=payload)).status_code == 404
             api._call.assert_not_awaited()
