@@ -262,6 +262,14 @@ async def test_room_checklist_api_scopes_actor_room_and_rechecks_ai_sources():
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://testserver") as client:
         def path(room):
             return "/api/superagent/v1/workbench/projects/" + room + "/checklists"
+        template_request = {"action": "list_templates", "data": {}}
+        assert (await client.post(path("pilot"), json=template_request)).status_code == 404
+        api._call.assert_not_awaited()
+        plugin.settings["execution_template_rooms"] = ["pilot"]
+        assert (await client.post(path("pilot"), json=template_request)).status_code == 200
+        api._call.assert_awaited_once_with("workbench_room_checklist", "member", room_id="pilot",
+                                           action="list_templates", data={})
+        api._call.reset_mock()
         payload={"action":"suggest","data":{"source":{"kind":"receipt","id":"r","version":"v","excerpt":"published excerpt"}}}
         assert (await client.post(path("other"),json=payload)).status_code == 404
         api._call.assert_not_awaited()
@@ -274,3 +282,56 @@ async def test_room_checklist_api_scopes_actor_room_and_rechecks_ai_sources():
         assert (await client.post(path("pilot"),json=payload,headers={"x-workbench-actor":"another"})).status_code == 403
         assert (await client.post(path("pilot"),json={**payload,"owner":"another"})).status_code == 400
         api._call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_template_confirmation_binds_saved_executor_and_rechecks_pilot_and_actor():
+    settings = {"checklist_rooms": ["pilot"], "execution_template_rooms": ["pilot"]}
+    api = TicketAPI(SimpleNamespace(settings=settings), "http://testserver")
+    api._owner = AsyncMock(return_value="member")
+    api._call = AsyncMock()
+    app = FastAPI()
+    for route in api.workbench.routes():
+        app.add_api_route(route.path, route.endpoint, methods=list(route.methods))
+    path = "/api/superagent/v1/workbench/projects/pilot/checklists"
+    resume = {"action": "resume_template", "data": {"id": "draft", "execution": {"mode": "single"}}}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        for name in ("prepare_template", "template_launch_context", "send_template"):
+            assert (await client.post(path, json={**resume, "action": name})).status_code == 400
+        api._call.assert_not_awaited()
+
+        api._call.side_effect = [{"id": "draft"}, {"execution": {"mode": "team"}}]
+        blocked = await client.post(path, json={**resume, "action": "confirm_template"})
+        assert (blocked.status_code, blocked.json()["detail"]) == (400, "TEAM_DISPATCH_NOT_AVAILABLE")
+        assert [call.kwargs["action"] for call in api._call.await_args_list] == ["prepare_template", "template_launch_context"]
+
+        settings.update(native_team=True, team_dispatch_mode="scheduled")
+        api._call.side_effect = [{"execution": {"mode": "team"}}, {"id": "trigger"}]
+        assert (await client.post(path, json=resume)).json() == {"id": "trigger"}
+        api._call.assert_awaited_with("workbench_room_checklist", "member", room_id="pilot",
+                                      action="send_template", data={"id": "draft"},
+                                      execution={"mode": "team", "dispatchMode": "scheduled"})
+        api._call.reset_mock()
+        api._call.side_effect = [{"id": "trigger"}]
+        assert (await client.post(path, json=resume)).json() == {"id": "trigger"}
+        assert api._call.await_count == 1
+
+        expert = {"id": "x", "skills": ["math"], "builtinSkills": [], "instructions": "Verify", "profileVersion": "v1"}
+        api._call.side_effect = [{"execution": {"mode": "code", "expertId": "x"}},
+                                 {"configurationVersion": "room-v1", "configuration": {"experts": [expert]}}, {"id": "ticket"}]
+        assert (await client.post(path, json=resume)).json() == {"id": "ticket"}
+        binding = api._call.await_args.kwargs
+        assert (binding["configuration_version"], binding["execution"]["expert"]["version"]) == ("room-v1", "v1")
+
+        api._owner.side_effect = ["member", "other"]
+        api._call.side_effect = [{"execution": {"mode": "code"}}]
+        assert (await client.post(path, json=resume)).status_code == 403
+        assert api._call.await_args.kwargs["action"] == "template_launch_context"
+        api._owner.side_effect = None
+
+        async def turn_off(*args, **kwargs):
+            settings["execution_template_rooms"].clear()
+            return {"execution": {"mode": "code"}}
+        api._call.side_effect = turn_off
+        assert (await client.post(path, json=resume)).status_code == 404
+        assert api._call.await_args.kwargs["action"] == "template_launch_context"

@@ -159,7 +159,8 @@ class ReceiptAccess(BaseModel):
 
 class ChecklistCommand(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["list", "suggest", "create", "submit", "review", "return", "publish", "disable", "adopt", "discard", "send", "feedback"]
+    action: Literal["list", "suggest", "create", "submit", "review", "return", "publish", "disable", "adopt", "discard", "send", "feedback",
+                    "define_template", "list_templates", "preview_template", "confirm_template", "resume_template"]
     data: dict = Field(default_factory=dict)
 
 
@@ -298,19 +299,23 @@ class WorkbenchAPI:
     def catalog(self):
         return Catalog()
 
-    def execution(self, data: WorkbenchInput):
+    def team_execution(self, *, group=False):
         settings = self.tickets.plugin.settings
-        if data.delivery in {"coordinated", "group"}:
-            if not settings.get("native_team", False) or data.threadId or data.expertId:
-                raise HTTPException(400, detail="TEAM_DISPATCH_NOT_AVAILABLE")
-            if data.delivery == "group" and not settings.get("group_experts"):
+        if not settings.get("native_team", False):
+            raise HTTPException(400, detail="TEAM_DISPATCH_NOT_AVAILABLE")
+        if group:
+            if not settings.get("group_experts"):
                 raise HTTPException(400, detail="GROUP_DISPATCH_NOT_AVAILABLE")
-            execution = {"mode": "team"}
-            if data.delivery == "group":
-                execution["group"] = True
-            elif settings.get("team_dispatch_mode"):
-                execution["dispatchMode"] = settings["team_dispatch_mode"]
-            return {"execution": execution}
+            return {"mode": "team", "group": True}
+        if settings.get("team_dispatch_mode"):
+            return {"mode": "team", "dispatchMode": settings["team_dispatch_mode"]}
+        return {"mode": "team"}
+
+    def execution(self, data: WorkbenchInput):
+        if data.delivery in {"coordinated", "group"}:
+            if data.threadId or data.expertId:
+                raise HTTPException(400, detail="TEAM_DISPATCH_NOT_AVAILABLE")
+            return {"execution": self.team_execution(group=data.delivery == "group")}
         if not data.expertId:
             return {}
         return {"execution": self.expert_execution(data.expertId)}
@@ -614,6 +619,7 @@ class WorkbenchAPI:
             for room in rooms:
                 if self._checklists_enabled(room["id"]):
                     room["checklistsEnabled"] = True
+                    room["executionTemplatesEnabled"] = room["id"] in self.tickets.plugin.settings.get("execution_template_rooms", ())
             return rooms
         data = await self.tickets._body(request, ProjectRoomInput)
         title = data.title.strip()
@@ -652,11 +658,40 @@ class WorkbenchAPI:
         if not self._checklists_enabled(room_id):
             raise HTTPException(404, detail="NOT_FOUND")
         body = await self.tickets._body(request, ChecklistCommand)
+        if body.action in {"define_template", "list_templates", "preview_template", "confirm_template", "resume_template"}:
+            if room_id not in self.tickets.plugin.settings.get("execution_template_rooms", ()):
+                raise HTTPException(404, detail="NOT_FOUND")
 
         async def call(action, data):
             return await self.tickets._call("workbench_room_checklist", actor, room_id=room_id, action=action, data=data)
 
-        if body.action == "suggest":
+        if body.action in {"confirm_template", "resume_template"}:
+            fields = await call("prepare_template", body.data) if body.action == "confirm_template" else body.data
+            draft = {"id": fields.get("id")}
+            intent = await call("template_launch_context", draft)
+            if "execution" in intent:
+                target = intent["execution"]
+                binding = {}
+                if target["mode"] == "team":
+                    execution = self.team_execution()
+                elif target.get("expertId"):
+                    room = await self.tickets._call("workbench_room", actor, room_id=room_id, include_messages=False)
+                    execution = self.room_execution(room, target["expertId"])
+                    if not execution["expert"]["skills"]:
+                        raise HTTPException(409, detail="ROOM_EXPERT_SKILL_NOT_BOUND")
+                    if room.get("configurationVersion"):
+                        binding["configuration_version"] = room["configurationVersion"]
+                else:
+                    execution = {"mode": "single"}
+                if await self._room_actor(request) != actor:
+                    raise HTTPException(403, detail="ACCOUNT_CHANGED")
+                if not self._checklists_enabled(room_id) or room_id not in self.tickets.plugin.settings.get("execution_template_rooms", ()):
+                    raise HTTPException(404, detail="NOT_FOUND")
+                result = await self.tickets._call("workbench_room_checklist", actor, room_id=room_id,
+                                                  action="send_template", data=draft, execution=execution, **binding)
+            else:
+                result = intent
+        elif body.action == "suggest":
             source = await call("source", body.data)
             router = self.tickets.plugin.service.router
             if not hasattr(router, "suggest_checklist"):
@@ -684,6 +719,7 @@ class WorkbenchAPI:
         result = await self.tickets._call("workbench_room", owner, room_id=room_id, include_messages=include_messages == "true")
         if self._checklists_enabled(room_id):
             result["checklistsEnabled"] = True
+            result["executionTemplatesEnabled"] = room_id in self.tickets.plugin.settings.get("execution_template_rooms", ())
         return result
 
     async def deliverable(self, request: Request):

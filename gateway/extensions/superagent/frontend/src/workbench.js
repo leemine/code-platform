@@ -32,7 +32,8 @@ __def('js/workbench-live.js', function (exports, __req) {
   let decision;
   let connected = false;
   const detailCache = new Map();
-  const checklists = __req('js/workbench-checklists.js').create({ api, messageId });
+  const checklists = __req('js/workbench-checklists.js').create({ api, messageId,
+    options:() => ({ experts:(catalog?.experts || []).filter(e => e.executable), team:catalog?.nativeTeam }) });
   const receipts = __req('js/workbench-receipts.js').create({ api, changed: emit, messageId, checklists,
     experts: () => (catalog?.experts ?? []).filter(item => item.executable),
     openTrial(id) { selectProjectRoom(''); void selectThread(id); },

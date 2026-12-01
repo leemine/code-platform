@@ -47,7 +47,7 @@ await writeFile(new URL('workbench-fixtures.json', out), JSON.stringify({ asset,
 
 const originalBridge = await read('vendor/workbench/standalone-bridge.js')
 const originalWorkbench = await read('vendor/workbench/index.html')
-const bridge = (await Promise.all(['workbench-checklists.js', 'workbench-receipts.js', 'workbench-monthly.js', 'workbench-deliverables.js', 'workbench.js']
+const bridge = (await Promise.all(['workbench-execution-templates.js', 'workbench-checklists.js', 'workbench-receipts.js', 'workbench-monthly.js', 'workbench-deliverables.js', 'workbench.js']
   .map(name => read('src/' + name)))).join('\n')
 
 function replaceOnce(html, before, after) {
