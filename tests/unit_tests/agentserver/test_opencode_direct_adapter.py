@@ -1310,6 +1310,43 @@ async def test_session_initialization_failure_is_bounded_and_not_retried(owned_p
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("fail_at", "stage"), [
+    (1, "permission read GET /session/{id}"),
+    (2, "permission update PATCH /session/{id}"),
+    (3, "permission verification GET /session/{id}"),
+])
+async def test_permission_timeout_identifies_phase_without_replaying(owned_permissions, caplog, monkeypatch, tmp_path, fail_at, stage):
+    from jiuwenswarm.server.runtime.agent_adapter.providers import opencode_transport
+
+    monkeypatch.setattr(opencode_transport.logger, "handlers", [caplog.handler])
+    app, config, _ = owned_permissions
+    await app.create_instance(config)
+    try:
+        await app.prepare_session(session_id="phase", channel_id="web", mode="agent.code.normal",
+                                  project_dir=str(tmp_path))
+        adapter = app._adapter
+        session = adapter._sessions["phase"]
+        await session.service.client.aclose()
+        calls = []
+
+        async def handle(req):
+            calls.append(req.method)
+            if len(calls) == fail_at:
+                raise httpx.ReadTimeout("SECRET_DETAIL", request=req)
+            return httpx.Response(200, json={"id": session.native_id, "permission": []})
+
+        session.service.client = httpx._client.AsyncClient(base_url="http://localhost", transport=httpx.MockTransport(handle))
+        session.effective_permission = None
+        with pytest.raises(RuntimeError, match="OpenCode API request failed"):
+            await adapter._apply_permissions(session)
+        assert calls == ["GET", "PATCH", "GET"][:fail_at]
+        assert stage in caplog.text and "elapsed=" in caplog.text
+        assert "SECRET_DETAIL" not in caplog.text and session.permission_error
+    finally:
+        await app.cleanup()
+
+
+@pytest.mark.asyncio
 async def test_slow_session_initialization_keeps_original_facade_history(host):
     app, config, calls, _, _ = host
     config['opencode']['session_init_timeout'] = 0.5
