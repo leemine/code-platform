@@ -285,13 +285,13 @@ class OpenCodeAdapter:
             raise RuntimeError("OpenCode adapter is not configured")
         return self._client
 
-    async def _call(self, method, path, *, directory=None, body=None, session=None):
+    async def _call(self, method, path, *, directory=None, body=None, session=None, failure_stage=None):
         initializing = method == "POST" and path == "/session"
         managed = session is not None and session.relay_client is not None
         return await transport.request_json(self._session_client(session), method, path,
             directory=directory or (session.directory if session else self._directory), body=body,
             timeout=self._session_init_timeout if initializing or managed else 15,
-            operation="session initialization" if initializing else "API request")
+            operation="session initialization" if initializing else "API request", failure_stage=failure_stage)
 
     def build_query(self, request, turn):
         if request.params.get("answers"):
@@ -997,7 +997,8 @@ class OpenCodeAdapter:
             # A private service restart also clears native in-memory remembered
             # grants. Its database and session identity remain unchanged.
             await session.service.configure(session.equipment, permission_profile=profile)
-            before = await self._call("GET", f"/session/{session.native_id}", session=session)
+            before = await self._call("GET", f"/session/{session.native_id}", session=session,
+                                      failure_stage="permission read GET /session/{id}")
             previous = before.get("permission", [])
             if before.get("id") != session.native_id or not isinstance(previous, list):
                 raise ValueError("OpenCode permission readback is invalid")
@@ -1011,8 +1012,10 @@ class OpenCodeAdapter:
             expected = previous
             if previous[-len(rules):] != rules:
                 expected = previous + rules
-                await self._call("PATCH", f"/session/{session.native_id}", body={"permission": rules}, session=session)
-            after = await self._call("GET", f"/session/{session.native_id}", session=session)
+                await self._call("PATCH", f"/session/{session.native_id}", body={"permission": rules}, session=session,
+                                 failure_stage="permission update PATCH /session/{id}")
+            after = await self._call("GET", f"/session/{session.native_id}", session=session,
+                                     failure_stage="permission verification GET /session/{id}")
             if after.get("id") != session.native_id or after.get("permission") != expected:
                 raise ValueError("OpenCode did not confirm the requested permissions")
             session.effective_permission = profile

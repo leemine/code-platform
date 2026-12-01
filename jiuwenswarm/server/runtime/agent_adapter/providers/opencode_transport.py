@@ -23,7 +23,7 @@ def create_client(url, *, username="opencode", password=None):
 
 
 async def request_json(client, method, path, *, directory=None, body=None,
-                       timeout=15, operation="API request"):
+                       timeout=15, operation="API request", failure_stage=None):
     started = time.monotonic()
     try:
         # Bound the entire operation, including responses that keep dripping data.
@@ -37,7 +37,7 @@ async def request_json(client, method, path, *, directory=None, body=None,
         error_type = type(exc).__name__
         status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
         logger.warning("OpenCode operation=%s error_type=%s status=%s elapsed=%.3fs",
-                       operation, error_type, status, time.monotonic() - started)
+                       failure_stage or operation, error_type, status, time.monotonic() - started)
         detail = f"HTTP {status}" if status is not None else error_type
         hint = " Check project plugin dependencies and network connectivity." if operation == "session initialization" else ""
         # Native exception text/URLs/bodies can contain credentials; expose categories only.
