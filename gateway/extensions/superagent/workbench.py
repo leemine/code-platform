@@ -830,9 +830,10 @@ class WorkbenchAPI:
         settings = self.tickets.plugin.settings
         if binding["projectId"] != settings["project_id"] or binding["owner"] not in settings["members"]:
             raise HTTPException(403, detail="FORBIDDEN")
+        runtime_project = binding.get("runtimeProject") if room_id in settings.get("execution_template_rooms", ()) else None
         result = await self._platform(self.tickets.plugin.executor.worker_history(
             viewer, binding["owner"], binding["sessionId"], grant_id=binding["authorizationVersion"],
-            cursor=page.cursor, limit=page.limit, runtime_project=binding.get("runtimeProject"),
+            cursor=page.cursor, limit=page.limit, runtime_project=runtime_project,
         ))
         if await self._room_actor(request) != viewer or not self._receipts_enabled(room_id):
             raise HTTPException(403, detail="FORBIDDEN")

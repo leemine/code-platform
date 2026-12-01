@@ -73,6 +73,10 @@ async def test_worker_page_revalidates_before_delivery_and_gates_each_room():
         api._call.return_value = scoped
         assert (await client.get(path, params={"limit": 2})).is_success
         read.assert_awaited_with("bob", "alice", "worker-b", grant_id="grant-1", cursor=None, limit=2,
+                                 runtime_project=None)
+        settings["execution_template_rooms"] = ["pilot"]
+        assert (await client.get(path, params={"limit": 2})).is_success
+        read.assert_awaited_with("bob", "alice", "worker-b", grant_id="grant-1", cursor=None, limit=2,
                                  runtime_project="confirmed-worker-workspace")
         assert (await client.get(path, params={"runtimeProject": "other"})).status_code == 400
 
