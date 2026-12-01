@@ -13,10 +13,11 @@ class SidecarError(RuntimeError):
 
 
 class Sidecar:
-    def __init__(self, entry: Path, path: Path, members: list[str], node: str):
+    def __init__(self, entry: Path, path: Path, members: list[str], node: str, *, review_rooms: tuple[str, ...] = ()):
         self.entry = entry
         self.path = path
         self.members = members
+        self.review_rooms = review_rooms
         self.node = node
         self.process = None
         self.lock = asyncio.Lock()
@@ -34,7 +35,7 @@ class Sidecar:
                         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.DEVNULL, limit=1_048_576,
                     )
-                    await self._exchange("initialize", {"members": self.members})
+                    await self._exchange("initialize", {"members": self.members, "review_rooms": self.review_rooms})
                 return await self._exchange(method, params)
             except asyncio.CancelledError:
                 await self._release()

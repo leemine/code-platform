@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { test } from 'node:test';
 
-async function open(db, members = ['alice', 'bob'], projectScope = 'p') {
+async function open(db, members = ['alice', 'bob'], projectScope = 'p', reviewRooms = []) {
   const child = spawn(process.execPath, ['dist/main.mjs', db], { stdio: ['pipe', 'pipe', 'inherit'] });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   let count = 0;
@@ -24,7 +24,7 @@ async function open(db, members = ['alice', 'bob'], projectScope = 'p') {
     if (!data.ok) throw Error(data.code);
     return data.result;
   }
-  await call('initialize', { members });
+  await call('initialize', { members, review_rooms: reviewRooms });
   return {
     call,
     async close() {
@@ -1181,5 +1181,130 @@ test('pilot room owner uses the scoped Code workspace when their account does no
   } finally {
     await side.close();
     await rm(folder,{recursive:true,force:true});
+  }
+});
+
+const reviewRoom = createHash('sha256').update(JSON.stringify(['room','p','alice','qa'])).digest('hex').slice(0,32);
+const openReview = db => open(db, ['alice','bob'], 'p', [reviewRoom]);
+
+test('ordinary follow-up reconciliation survives restart and consumes only its own failed attempt', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'superagent-review-'));
+  const db = join(home, 'tickets.sqlite');
+  let side = await openReview(db);
+  try {
+    const room = await side.call('workbench_room_create', {owner:'alice',operation_id:'qa',title:'QA'});
+    await side.call('workbench_room_route', {owner:'alice',room_id:room.id,operation_id:randomUUID(),text:'Initial instruction'});
+    await route(side, {action: 'accept', title: 'Review', reason: 'New work', instruction: 'Inspect'});
+    const first = await side.call('claim', {kind: 'worker'});
+    const base = {owner: 'alice', project_scope: 'p', ticket_id: first.ticketId};
+    const session = 'web_review';
+    await side.call('bound', {operation_id: first.id, session_id: session, project_dir: home, project_scope: 'p'});
+    await side.call('report', {operation_id: first.id, report: {state: 'failed', summary: 'First attempt failed'}});
+    await side.call('follow', {...base, ...request('next', 'Old follow-up')});
+    const lost = await side.call('claim', {kind: 'worker'});
+    assert.equal(lost.kind, 'deliver');
+    await side.close();
+    side = await open(db);
+    await assert.rejects(side.call('ticket_review', base), /NOT_FOUND/);
+    assert.equal((await side.call('ticket', base)).reviewEnabled, undefined);
+    await side.close();
+    side = await openReview(db);
+    const result = await side.call('ticket_review', base);
+    assert.equal(result.previous.state, 'failed');
+    assert.deepEqual(result.pending, [{kind: 'deliver', id: lost.id}]);
+    assert.equal(result.eligible, true);
+    await assert.rejects(side.call('ticket_review', {...base, owner: 'bob'}), /NOT_FOUND/);
+    assert.equal(await side.call('claim', {kind: 'worker'}), null);
+    const args = {...base, attempt_id: lost.id, session, project: 'p', ...request('action', 'Only verify totals')};
+    await assert.rejects(side.call('review_continue', {...args, attempt_id: first.id}), /EXECUTION_UNCERTAIN/);
+    await assert.rejects(side.call('review_continue', {...args, session: 'web_other'}), /EXECUTION_UNCERTAIN/);
+    const resolved = await side.call('review_continue', args);
+    assert.equal(resolved.accepted, true);
+    assert.deepEqual(await side.call('review_prepare', args), resolved);
+    assert.deepEqual(await side.call('review_continue', args), resolved);
+    await assert.rejects(side.call('review_continue', {...args, text: 'changed'}), /CONFLICT/);
+    await assert.rejects(side.call('review_continue', {...args, operation_id: 'other-command'}), /EXECUTION_UNCERTAIN/);
+    const follow = await side.call('claim', {kind: 'worker'});
+    assert.equal(follow.ticketId, first.ticketId);
+    assert.equal(follow.session_id, session);
+    assert.deepEqual(follow.inputs.map(i => i.text), ['Only verify totals']);
+    assert.equal(await side.call('claim', {kind: 'worker'}), null);
+    const check = new DatabaseSync(db);
+    try {
+      assert.equal(check.prepare("select count(*) n from record where kind='workbench-room-receipt'").get().n, 0);
+    } finally { check.close(); }
+    await side.call('uncertain', {operation_id: follow.id});
+    await side.call('cancel', base);
+    await assert.rejects(side.call('review_prepare', {...args, attempt_id: follow.id, operation_id: 'after-stop'}),
+      /EXECUTION_UNCERTAIN/);
+  } finally {
+    await side.close();
+    await rm(home, {recursive:true, force:true});
+  }
+});
+
+test('an uncertain assistance session can be stopped after the primary delivery has completed', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'assist-review-'));
+  const side = await openReview(join(home, 'state.sqlite'));
+  const c = side.call;
+  try {
+    const room = await c('workbench_room_create', {owner:'alice',operation_id:'qa',title:'QA'});
+    const thread = randomUUID();
+    const primary = await c('workbench_room_route', {owner:'alice',room_id:room.id,
+      operation_id:thread, text:'Initial instruction',execution:profile('primary')});
+    const scope = {owner:'alice', ticket_id:primary.ticket.id, project_scope:'p'};
+    const start = await c('claim', {kind:'worker'});
+    await c('bound', {operation_id:start.id, session_id:'primary', project_dir:home, project_scope:'p'});
+    await c('report', {operation_id:start.id, report:{state:'ready', summary:'Signed result'}});
+    await c('workbench_message', {...topic('two', profile('reviewer')), topic_id:thread, is_follow:true});
+    const assist = await c('claim', {kind:'worker'});
+    await c('bound', {operation_id:assist.id, session_id:'assistant', project_dir:home, project_scope:'p'});
+    await c('uncertain', {operation_id:assist.id});
+    const review = await c('ticket_review', scope);
+    assert.equal(review.session, 'assistant');
+    assert.equal(review.eligible, false);
+    await c('cancel', scope);
+    await c('cancel', scope);
+    const stop = await c('claim',{kind:'stop'});
+    assert.equal(stop.session_id, undefined);
+    assert.deepEqual(stop.assistance, [{id:assist.id, session_id:'assistant'}]);
+    await c('stopped', {operation_id:stop.id});
+    assert.equal(await c('claim',{kind:'stop'}), null);
+    const result = await c('ticket', scope);
+    assert.equal(result.outcome,'completed');
+    assert.equal(result.report.summary,'Signed result');
+    assert.equal(result.stop,'done');
+    assert.equal(result.uncertain,false);
+  } finally {
+    await side.close();
+    await rm(home,{recursive:true,force:true});
+  }
+});
+
+test('review rechecks room membership at commit and refuses a later rejoin', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'member-review-'));
+  const side = await openReview(join(home, 'state.sqlite'));
+  const c = side.call;
+  try {
+    const room = await c('workbench_room_create', {owner:'alice', operation_id:'qa', title:'QA'});
+    const roster = role => c('workbench_room_members', {owner:'alice',room_id:room.id,member:{id:'bob',role}});
+    await roster('member');
+    await c('workbench_room_route', {owner:'bob', room_id:room.id, operation_id:randomUUID(), text:'Check'});
+    await route(side, {action:'accept', title:'QA', instruction:'Check', reason:'New'});
+    const start = await c('claim', {kind:'worker'});
+    await c('bound', {operation_id:start.id, session_id:'web_member', project_scope:'p',
+      runtime_project:'room-code', project_dir:home});
+    await c('uncertain', {operation_id:start.id});
+    const request = {owner:'bob', project_scope:'p', ticket_id:start.ticketId, attempt_id:start.id,
+      operation_id:'resume', session:'web_member', project:'room-code', text:'Inspect only'};
+    assert.equal((await c('review_prepare', request)).project, 'room-code');
+    await roster(undefined);
+    await assert.rejects(c('review_continue', request), /FORBIDDEN/);
+    await roster('member');
+    await assert.rejects(c('ticket_review', request), /FORBIDDEN/);
+    assert.equal(await c('claim', {kind:'worker'}), null);
+  } finally {
+    await side.close();
+    await rm(home,{recursive:true,force:true});
   }
 });

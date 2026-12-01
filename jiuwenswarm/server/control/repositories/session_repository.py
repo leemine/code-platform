@@ -130,6 +130,11 @@ async def handle_get_metadata(request: AgentRequest) -> AgentResponse:
         return build_error_response(request, str(exc), code="INTERNAL_ERROR")
     if not meta:
         return build_error_response(request, "session not found", code="NOT_FOUND")
+    if "inspect_operation" in params:
+        from jiuwenswarm.server.runtime.session.operation_review import inspect_operation
+        review = await asyncio.to_thread(inspect_operation, meta, request.user_id, sid,
+                                         params.get("project_id"), params["inspect_operation"])
+        meta = {**meta, "operationReview": review}
     return _ok(request, meta)
 
 

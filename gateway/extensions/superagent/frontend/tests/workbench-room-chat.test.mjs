@@ -286,6 +286,13 @@ test('group task retries one scoped route and shows only the current member and 
   assert.match(row.textContent, /续办群工单 correct 已完成/);
   assert.match(row.textContent, /correct结果/);
   assert.doesNotMatch(row.textContent, /other-/);
+  for (const record of fixture.settings.timeline) record.ticket.uncertain = true;
+  await view.refresh();
+  assert.equal(view.document.querySelector('a[href^="index.html?ticket="]'), null);
+  for (const record of fixture.settings.timeline) record.ticket.reviewEnabled = true;
+  await view.refresh();
+  const links = Array.from(view.document.querySelectorAll('a[href^="index.html?ticket="]'), a => a.href);
+  assert.deepEqual(links, [new URL('index.html?ticket=correct', origin + appPath).href]);
   view.change('#workbench-project-room', 'beta');
   await check(() => view.get('#composerInput')?.dataset.workbenchRoom === 'beta' && !view.get('#composerInput').disabled);
   assert.equal(view.get(button), null);

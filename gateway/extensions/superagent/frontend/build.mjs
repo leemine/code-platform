@@ -144,6 +144,7 @@ workbench = replaceOnce(workbench, "    composerDraft = '';\n    sendMessage(sta
   "    if (!ta.dataset.workbenchRoom) composerDraft = '';\n    sendMessage(state.route.projectId, text);")
 await writeFile(new URL('workbench.html', out), workbench)
 for (const [from, to] of [
+  ['src/index.html', 'index.html'], ['src/app.js', 'app.js'], ['src/styles.css', 'styles.css'],
   ['src/panel.html', 'panel.html'], ['vendor/SOURCE.json', 'SOURCE.json'],
   ['vendor/panel/LICENSE', 'SUPERAGENT.LICENSE'],
   ['vendor/workbench/business-catalog.json', 'business-catalog.json'], ['vendor/workbench/experts.json', 'experts.json'],

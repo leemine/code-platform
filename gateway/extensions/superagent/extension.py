@@ -70,6 +70,10 @@ class SuperAgentPlugin(ApplicationPluginExtension):
             for room, version in sources.items()
         ):
             raise ValueError("superagent.loan_callback_sources must map room IDs to signed prototype versions")
+        review_rooms = self.settings.get("ticket_review_rooms", [])
+        if (not isinstance(review_rooms, list) or not all(isinstance(room, str) and room in rooms for room in review_rooms)
+                or len(set(review_rooms)) != len(review_rooms)):
+            raise ValueError("superagent.ticket_review_rooms must list unique enabled receipt rooms")
         trial_rooms = self.settings.get("scoped_trial_rooms", [])
         if (not isinstance(trial_rooms, list) or not all(isinstance(room, str) and room in rooms for room in trial_rooms)
                 or len(trial_rooms) != len(set(trial_rooms))):
@@ -131,7 +135,8 @@ class SuperAgentPlugin(ApplicationPluginExtension):
         self.lease = FileLock(root / "gateway.lock", timeout=0)
         self.lease.acquire()
         try:
-            sidecar = Sidecar(entry, root / "tickets.sqlite", self.settings["members"], node)
+            sidecar = Sidecar(entry, root / "tickets.sqlite", self.settings["members"], node,
+                              review_rooms=tuple(self.settings.get("ticket_review_rooms", ())))
             router = RouterAdapter(root / "router", self.settings["router_model"])
             self.service = TicketService(sidecar, router, self.executor, account_authority=self.account_authority,
                                          room_guard=partial(verify_ticket_runtime, self))
