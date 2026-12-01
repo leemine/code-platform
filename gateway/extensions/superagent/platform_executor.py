@@ -121,10 +121,10 @@ class PlatformExecutor:
             raise PlatformExecutionError("CODE_MODE_UNCONFIRMED")
         return session, directory
 
-    async def worker_history(self, viewer, owner, session_id, *, grant_id, cursor=None, limit=50):
+    async def worker_history(self, viewer, owner, session_id, *, grant_id, cursor=None, limit=50, runtime_project=None):
         from gateway.extensions.superagent.observed_history import ObservedHistoryError, worker_page
         try:
-            return await worker_page(self.client, self._history_cursor_key, viewer, owner, self.project_id,
+            return await worker_page(self.client, self._history_cursor_key, viewer, owner, runtime_project or self.project_id,
                                      session_id, grant_id, cursor, limit)
         except ObservedHistoryError as error:
             raise PlatformExecutionError(str(error)) from error

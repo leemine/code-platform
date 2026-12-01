@@ -618,6 +618,7 @@ test('published receipts identify primary and assist sessions and grant read acc
       const op = await c('claim', { kind: 'worker' });
       const bind = { operation_id: op.id, session_id: session, project_dir: home };
       if (project) bind.project_scope = project;
+      if (op.kind === 'assist') bind.runtime_project = 'bound-assist-workspace';
       await c('bound', bind);
       await c('bound', bind);
       await c('report', { operation_id: op.id, report: { state: 'ready', summary } });
@@ -661,6 +662,9 @@ test('published receipts identify primary and assist sessions and grant read acc
       { ...args, receipt_id: receipt.id, expected_version });
     const list = await c('workbench_room_receipts', bob);
     assert.equal(list.canPublish, false);
+    assert.deepEqual(list.receipts.map(item => item.executor), [
+      {id:'review',version:'v1'}, {id:'usecase',version:'v1'}, {id:'usecase',version:'v1'},
+    ]);
     assert.deepEqual(list.receipts.map(item => [item.summary, item.canView]),
       [['Peer ready', false], ['Updated primary', false], ['Primary ready', false]]);
     assert.ok(list.receipts.every(item => !('grantedMembers' in item) && !('accessVersions' in item)));
@@ -669,7 +673,10 @@ test('published receipts identify primary and assist sessions and grant read acc
     assert.ok(!regularView.includes('worker-private-') && !regularView.includes(published.id));
     await assert.rejects(resolve(bob, published), /FORBIDDEN/);
     await assert.rejects(resolve(bob, other), /NOT_FOUND/);
-    assert.equal((await resolve(alice, peer)).sessionId, 'worker-private-assist');
+    const assistLocator = await resolve(alice, peer);
+    assert.equal(assistLocator.sessionId, 'worker-private-assist');
+    assert.equal(assistLocator.runtimeProject, 'bound-assist-workspace');
+    assert.ok(!JSON.stringify(list).includes('bound-assist-workspace'));
 
     const mutate = (receipt, enabled, command_id, expected_version) => c('workbench_room_access', {
       ...alice, receipt_id: receipt.id, viewer_id: 'bob', enabled, command_id, expected_version,
@@ -845,7 +852,7 @@ test('same actor routes within a room and shares one independent summary without
     const launch = (who, draftId, execution) => c('workbench_room_checklist', {
       ...who, action:'send_template', data:{id:draftId}, execution,
     });
-    async function confirm(who, values, mode) {
+    async function confirm(who, values, mode, execution = {mode}) {
       const preview = await act(who,'preview_template',values);
       const request = {...values, command:randomUUID(), confirmation:preview.confirmation};
       await assert.rejects(act(who,'prepare_template',{...request,values:['changed']}));
@@ -855,7 +862,7 @@ test('same actor routes within a room and shares one independent summary without
       await assert.rejects(act(who,'send',draft),/CONFLICT/);
       await assert.rejects(launch(who,draft.id,{mode:mode === 'team' ? 'single' : 'team'}),/CONFLICT/);
       assert.equal(await c('claim',{kind:'worker'}),null);
-      const [first,retry] = await Promise.all([launch(who,draft.id,{mode}),launch(who,draft.id,{mode})]);
+      const [first,retry] = await Promise.all([launch(who,draft.id,execution),launch(who,draft.id,execution)]);
       assert.deepEqual(first,retry);
       assert.deepEqual(await act(who,'template_launch_context',draft),first);
       assert.equal(await c('claim',{kind:'route'}),null);
@@ -864,7 +871,7 @@ test('same actor routes within a room and shares one independent summary without
       assert.equal(work.workspace,'room');
       assert.match(work.reference,/两笔流水/);
       assert.equal(await c('claim',{kind:'worker'}),null);
-      await c('bound',{operation_id:work.id,session_id:'template-'+mode,project_dir:home,project_scope:'p'});
+      await c('bound',{operation_id:work.id,session_id:'template-'+draft.id,project_dir:home,project_scope:'p'});
       await c('report',{operation_id:work.id,report:{state:'ready',summary:'template '+mode+' completed'}});
       return draft;
     }
@@ -878,6 +885,17 @@ test('same actor routes within a room and shares one independent summary without
     await assert.rejects(sign(alice,singleDraft.id,'outdated'),/STALE_INTERACTION/);
     assert.equal((await checklists(alice)).drafts.find(row=>row.id===singleDraft.id).reviewReport.summary,'template single completed');
     await sign(alice,singleDraft.id);
+    assert.equal((await checklists(bob)).drafts.find(row=>row.id===singleDraft.id).reviewReport.executor,undefined);
+    const named = await act(alice,'define_template',{command:randomUUID(),definition:{
+      ...definition,execution:{mode:'code',expertId:'w-review'},
+    }});
+    const actual = profile('w-review');
+    actual.expert.version = 'wb-review-v1';
+    const namedDraft = await confirm(bob,{...input,version:named.id},'single',actual);
+    const reportFor = async who => (await checklists(who)).drafts.find(row=>row.id===namedDraft.id).reviewReport;
+    assert.deepEqual((await reportFor(alice)).executor,{id:'w-review',version:'wb-review-v1'});
+    await sign(alice,namedDraft.id);
+    assert.deepEqual((await reportFor(bob)).executor,{id:'w-review',version:'wb-review-v1'});
     await c('workbench_room_members',{...alice,member:{id:'bob',role:'decider'}});
     const reviewedTeam = await act(alice,'define_template',{command:randomUUID(),definition:{
       ...definition,execution:{mode:'team'},reviewerRole:'decider',

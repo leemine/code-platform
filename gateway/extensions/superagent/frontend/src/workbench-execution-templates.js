@@ -7,7 +7,7 @@ __def('js/workbench-execution-templates.js', function (exports, __req) {
     const select = (name, label, items) => '<label>' + label + '<select name="' + name + '">' + items + '</select></label>';
     function editor(asset) {
       const config = options();
-      const experts = room.configuration?.experts?.filter(e => e.skills?.length) || config.experts;
+      const experts = room.configuration?.experts?.filter(e => e.skills?.length) || config.experts.filter(e => e.executable);
       const modes = option('code','单 Agent') + experts.map(e => option('expert/' + e.id,e.name || e.id)).join('') +
         (config.team ? option('team','Native Team') : '');
       body.innerHTML = field('templateTitle','模板名称','',160) + field('inputs','输入名称，每行一项','',1931) +
@@ -38,8 +38,10 @@ __def('js/workbench-execution-templates.js', function (exports, __req) {
       const item = await call('preview_template',data);
       if (!current()) return;
       launch = {...data, confirmation:item.confirmation};
-      body.innerHTML = '<h4>' + esc(item.title) + '</h4><p>执行者：' +
-        esc(item.execution.mode === 'team' ? 'Native Team' : item.execution.expertId || '单 Agent') +
+      const id = item.execution.expertId;
+      const name = id && __req('js/workbench-experts.js').displayName(room, options().experts, id);
+      body.innerHTML = '<h4>' + esc(item.title) + '</h4><p>' +
+        (name ? '执行专家：' + esc(name) : '执行者：' + (item.execution.mode === 'team' ? 'Native Team' : '单 Agent')) +
         ' · 验收人：' + esc(item.reviewer) + '</p>' + item.inputs.map(x => '<p>' + esc(x.label) + '：' + esc(x.value) + '</p>').join('') +
         '<ol>' + item.steps.map(x => '<li>' + esc(x) + '</li>').join('') + '</ol><h4>验收项</h4><ul>' +
         item.checks.map(x => '<li>' + esc(x.action) + ' → ' + esc(x.expected) + '</li>').join('') +

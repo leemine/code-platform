@@ -63,11 +63,22 @@ async def test_worker_page_revalidates_before_delivery_and_gates_each_room():
         ok = await client.get(path, params={"grantVersion": "grant-1", "limit": "2"})
         assert ok.json() == {**page, "grantVersion": "grant-1"}
         assert "no-store" in ok.headers["cache-control"]
-        read.assert_awaited_once_with("bob", "alice", "worker-b", grant_id="grant-1", cursor=None, limit=2)
+        read.assert_awaited_once_with("bob", "alice", "worker-b", grant_id="grant-1", cursor=None, limit=2, runtime_project=None)
         assert api._owner.await_count == 2
         for call in api._call.await_args_list:
             assert call.args == ("workbench_room_resolve", "bob")
             assert call.kwargs == {"expected_version": "grant-1", "room_id": "pilot", "receipt_id": "b"}
+
+        scoped = {**binding, "runtimeProject": "confirmed-worker-workspace"}
+        api._call.return_value = scoped
+        assert (await client.get(path, params={"limit": 2})).is_success
+        read.assert_awaited_with("bob", "alice", "worker-b", grant_id="grant-1", cursor=None, limit=2,
+                                 runtime_project=None)
+        settings["execution_template_rooms"] = ["pilot"]
+        assert (await client.get(path, params={"limit": 2})).is_success
+        read.assert_awaited_with("bob", "alice", "worker-b", grant_id="grant-1", cursor=None, limit=2,
+                                 runtime_project="confirmed-worker-workspace")
+        assert (await client.get(path, params={"runtimeProject": "other"})).status_code == 400
 
         api._call.side_effect = [binding, HTTPException(403, "FORBIDDEN")]
         denied = await client.get(path)
@@ -170,6 +181,36 @@ async def test_trial_and_summary_endpoints_bind_authenticated_actor_and_room():
             assert (await client.post(base + "other/" + action, json=payload)).status_code == 404
             assert (await client.post(base + "receipt-only/" + action, json=payload)).status_code == 404
             api._call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_expert_attribution_rollout_preserves_receipts_outside_template_rooms():
+    settings = {"worker_receipt_rooms": ["pilot", "existing"], "execution_template_rooms": ["pilot"]}
+    api = TicketAPI(SimpleNamespace(settings=settings), "http://testserver")
+    api._owner = AsyncMock(return_value="member")
+    api._call = AsyncMock(side_effect=lambda *a, **kw: {
+        "receipts": [{"summary": "delivered", "executor": {"id": "review", "version": "v1"}}],
+    })
+    app = FastAPI()
+    for route in api.workbench.routes():
+        app.add_api_route(route.path, route.endpoint, methods=list(route.methods))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        for room in ("pilot", "existing"):
+            response = await client.get(f"/api/superagent/v1/workbench/projects/{room}/receipts")
+            assert response.is_success
+            receipt, = response.json()["receipts"]
+            assert receipt["summary"] == "delivered"
+            assert ("executor" in receipt) == (room == "pilot")
+
+
+def test_expert_directory_exposes_display_version_matching_worker_profile(workbench_catalog_assets):
+    api = TicketAPI(SimpleNamespace(settings={"expert_skills": {"w-review": ["qa"]}}), "http://testserver")
+    directory = api.workbench.catalog.directory()
+    reviewer = next(expert for expert in directory["experts"] if expert["id"] == "w-review")
+    selected = api.workbench.expert_execution("w-review")["expert"]
+    assert reviewer["name"] == "岩评"
+    assert reviewer["profileVersion"] == selected["version"] == "wb-review-v1"
+    assert "procedure" not in reviewer and "instructions" not in reviewer
 
 
 @pytest.mark.asyncio

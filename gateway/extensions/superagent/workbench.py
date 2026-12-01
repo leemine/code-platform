@@ -253,7 +253,7 @@ class Catalog:
             "useCases": [{key: value for key, value in item.items() if key != "body"}
                          for item in self.cases.values()],
             "experts": [{**{key: value for key, value in item.items() if key not in {"procedure", "key"}},
-                         "skill": item["title"]} for item in self.experts],
+                         "profileVersion": item["key"], "skill": item["title"]} for item in self.experts],
         }
 
     def section(self, reference):
@@ -708,6 +708,10 @@ class WorkbenchAPI:
             if body.action == "list" and room_id not in self.tickets.plugin.settings.get("checklist_recommendation_rooms", ()):
                 data = {}
             result = await call(body.action, data)
+            if body.action == "list" and room_id not in self.tickets.plugin.settings.get("execution_template_rooms", ()):
+                for draft in result.get("drafts", ()):
+                    if draft.get("reviewReport"):
+                        draft["reviewReport"].pop("executor", None)
         return JSONResponse(result, headers={"Cache-Control": "private, no-store", "Vary": "Cookie"})
 
     async def project_room(self, request: Request):
@@ -758,6 +762,11 @@ class WorkbenchAPI:
                     result = {"enabled": False, "canPublish": False, "receipts": [], "nextCursor": None}
                 else:
                     result = await handler(request, actor, room_id)
+                    if room_id not in self.tickets.plugin.settings.get("execution_template_rooms", ()):
+                        for receipt in result.get("receipts", ()):
+                            receipt.pop("executor", None)
+                        if result.get("receipt"):
+                            result["receipt"].pop("executor", None)
             except HTTPException as error:
                 error.headers = {**(error.headers or {}), **headers}
                 raise
@@ -821,9 +830,10 @@ class WorkbenchAPI:
         settings = self.tickets.plugin.settings
         if binding["projectId"] != settings["project_id"] or binding["owner"] not in settings["members"]:
             raise HTTPException(403, detail="FORBIDDEN")
+        runtime_project = binding.get("runtimeProject") if room_id in settings.get("execution_template_rooms", ()) else None
         result = await self._platform(self.tickets.plugin.executor.worker_history(
             viewer, binding["owner"], binding["sessionId"], grant_id=binding["authorizationVersion"],
-            cursor=page.cursor, limit=page.limit,
+            cursor=page.cursor, limit=page.limit, runtime_project=runtime_project,
         ))
         if await self._room_actor(request) != viewer or not self._receipts_enabled(room_id):
             raise HTTPException(403, detail="FORBIDDEN")

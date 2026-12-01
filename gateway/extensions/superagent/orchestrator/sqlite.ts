@@ -85,6 +85,19 @@ export class Store implements Repositories {
       .map(row => JSON.parse(String(row.value)) as T)
   }
 
+  boundExpert(ticket: Ticket, assist?: Operation): { id: string, version: string } | undefined {
+    const binding = assist ? this.get<WorkerBinding>('assist_binding', assist.id) : this.get<WorkerBinding>('binding', ticket.id)
+    if (!binding || binding.owner !== ticket.mandate.actor.id || this.get('session_ticket', binding.session_id) !== ticket.id) return
+    const triggerId = assist ? assist.triggerId : ticket.origin.triggerId
+    if (!triggerId) return
+    const request = this.get<{ owner: string, ticketId?: string, execution?: {
+      mode: string, expert?: { id: string, version: string }
+    } }>('request', triggerId)
+    if (request?.owner !== binding.owner || (assist && request.ticketId !== ticket.id) || request.execution?.mode !== 'single') return
+    const expert = request.execution.expert
+    if (expert?.id && expert.version) return { id: expert.id, version: expert.version }
+  }
+
   readonly triggers = {
     get: (id: string) => this.get<Trigger>('trigger', id),
     save: (trigger: Trigger) => this.put('trigger', trigger.id, trigger),
