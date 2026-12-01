@@ -64,7 +64,7 @@ function fixture() {
           receipts.set('receipt-' + item.operationId, item);
           return Response.json({ receipt: receiptView(item, actor) });
         }
-        return Response.json({ enabled: true, canPublish: actor === 'alice', nextCursor: null,
+        return Response.json({ enabled: true, trialEnabled: true, canPublish: actor === 'alice', nextCursor: null,
           receipts: Array.from(receipts.values(), item => receiptView(item, actor)) });
       }
       const [, id, action] = url.pathname.slice((alpha + '/receipts/').length - 1).split('/');
@@ -247,4 +247,57 @@ test('offline, room switch and sign-out discard Worker history and stop polling'
   member.poll();
   await waitFor(() => member.get('dialog') === null && member.get('#composerInput').disabled);
   assert.equal(member.scheduled.size, 0);
+});
+
+test('ordinary member starts a personal trial from selected receipt text and shares only an excerpt', async t => {
+  const protocol = fixture();
+  protocol.publish('primary');
+  const original = protocol.fetch.bind(protocol);
+  let trial;
+  let share;
+  const expert = { id: 'review', name: '复核专家', skill: 'qa', executable: true };
+  protocol.fetch = async (actor, path, options) => {
+    const url = new URL(path, origin);
+    if (url.pathname === '/workbench/room' && url.searchParams.get('view') === 'catalog') {
+      return Response.json({ assets: [], experts: [expert], useCases: [] });
+    }
+    if (url.pathname === alpha + '/personal-trials') {
+      assert.equal(options.headers['x-workbench-actor'], 'bob');
+      trial = JSON.parse(options.body);
+      return Response.json({ topicId: trial.id, ticketId: 'private' });
+    }
+    if (trial && url.pathname === '/workbench/room' && url.searchParams.get('view') === 'timeline') {
+      const at = '2026-12-01T00:00:00Z';
+      return Response.json([{ id: trial.id, phase: 'ready', direct: true, reads: [],
+        messages: [{ id: 'input', text: trial.text, at, kind: 'human' }],
+        ticket: { id: 'private', title: '我的试算', expertId: expert.id },
+        artifact: { text: '个人过程；只分享结论', share: {roomId: 'alpha', operationId: 'op', version: at, actor} } }]);
+    }
+    if (url.pathname === alpha + '/personal-result-shares') {
+      assert.equal(options.headers['x-workbench-actor'], 'bob');
+      share = JSON.parse(options.body);
+      return Response.json({ receipt: { kind: 'personal-summary' } });
+    }
+    return original(actor, path, options);
+  };
+  const member = openWorkbench(t, protocol, 'bob');
+  await waitFor(() => member.get('[data-testid="workbench-room-receipts"]'));
+  member.get('[data-testid="workbench-room-receipts"]').click();
+  member.get('[data-receipt-action="trial"]').click();
+  const form = member.get('dialog form');
+  form.elements.excerpt.value = '摘要';
+  form.elements.task.value = '按个人假设试算';
+  form.dispatchEvent(new form.ownerDocument.defaultView.Event('submit', { bubbles: true, cancelable: true }));
+  await waitFor(() => trial);
+  assert.equal(trial.receiptId, 'receipt-work-main');
+  assert.equal(trial.excerpt, '摘要');
+  assert.equal(trial.expertId, 'review');
+  await member.refresh();
+  await waitFor(() => member.get('[data-wb="share-trial"]'));
+  const button = member.get('[data-wb="share-trial"]');
+  button.ownerDocument.defaultView.prompt = () => '只分享结论';
+  button.click();
+  await waitFor(() => member.get('body').textContent.includes('摘要已发到协作室的群回执。'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(share, { operationId: 'op', version: '2026-12-01T00:00:00Z', summary: '只分享结论' });
 });

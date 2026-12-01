@@ -720,3 +720,64 @@ test('published receipts identify primary and assist sessions and grant read acc
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test('same actor routes within a room and shares one independent summary without waking the room worker', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'scoped-workbench-'));
+  const db = join(home, 'state.sqlite');
+  const side = await open(db);
+  const c = side.call;
+  try {
+    const room = await c('workbench_room_create', { owner: 'alice', operation_id: 'room', title: 'QA' });
+    const alice = { owner: 'alice', room_id: room.id };
+    const bob = { owner: 'bob', room_id: room.id };
+    await c('workbench_room_members', { ...alice, member: { id: 'bob', role: 'member' } });
+    const roomRoute = id => c('workbench_room_route', { ...bob, operation_id: id, text: 'Verify notice' });
+    const decide = (op, decision) => c('route_result', { operation_id: op.id, router_session_id: 'router', decision });
+    const newGroup = await roomRoute('6a38cab0-e749-45d9-aded-d27f122d95a5');
+    await route(side, { action: 'accept', title: 'QA', instruction: 'verify', reason: 'new' });
+    const group = (await c('requests', bob)).find(it => it.id === newGroup.id).ticket.id;
+    async function finish(session, summary) {
+      const op = await c('claim', { kind: 'worker' });
+      await c('bound', { operation_id: op.id, session_id: session, project_dir: home, project_scope: 'p' });
+      await c('report', { operation_id: op.id, report: { state: 'ready', summary } });
+      return op.id;
+    }
+    await finish('group-session', 'original');
+    const source = await c('workbench_message', { ...topic('source', profile('usecase')), topic_id:'source' });
+    const sourceOp = await finish('source-session', 'public assumptions');
+    const published = (await c('workbench_room_publish', { ...alice, operation_id:sourceOp, ticket_id:source.ticket.id })).receipt;
+    const trial = { ...bob, operation_id:'693ac346-df4a-44a4-93c4-8db35341caeb', receipt_id:published.id,
+      version:published.at, excerpt:'assumptions', text:'recalculate', execution:profile('usecase') };
+    await assert.rejects(c('workbench_room_personal_trial',{...trial, excerpt:'not published'}),/STALE_INTERACTION/);
+    const p = await c('workbench_room_personal_trial', trial);
+    assert.deepEqual(await c('workbench_room_personal_trial', trial),p);
+    const operationId = await finish('personal-session', 'private preamble. selected conclusion');
+    const [{reports}] = await c('workbench_topics', {owner:'bob',topic_id:p.topicId});
+    await roomRoute('c0836d8f-a728-495b-a640-5b3f83131a8e');
+    const op = await c('claim', { kind:'route' });
+    assert.deepEqual(op.tickets.map(t => t.id), [group]);
+    await assert.rejects(decide(op,{action:'attach',ticket_id:p.ticketId,instruction:'verify',reason:'same'}),/NOT_FOUND/);
+    await decide(op,{action:'ignore',reason:'end probe'});
+    await c('workbench_message', {owner:'bob',topic_id:'probe-p', operation_id:'probe-p', text:'probe'});
+    const privateRoute = await c('claim',{kind:'route'});
+    assert.deepEqual(privateRoute.tickets.map(t => t.id),[p.ticketId]);
+    await decide(privateRoute,{action:'ignore',reason:'end probe'});
+    const fingerprint = () => c('ticket', {owner:'bob',ticket_id:group});
+    const before = await fingerprint();
+    const fields = {operation_id:operationId, version:reports[0].at, summary:'selected conclusion'};
+    await assert.rejects(c('workbench_room_share_summary',{...alice,...fields}),/NOT_FOUND/);
+    const result = await c('workbench_room_share_summary',{...bob,...fields});
+    assert.deepEqual(await c('workbench_room_share_summary',{...bob,...fields}),result);
+    const list = await c('workbench_room_receipts', alice);
+    assert.deepEqual(list.receipts,[result.receipt,published]);
+    assert.equal(result.receipt.author,'bob');
+    assert.equal(result.receipt.canView,false);
+    assert.equal(result.receipt.ticketId,undefined);
+    await assert.rejects(c('workbench_room_resolve',{...alice,receipt_id:result.receipt.id}),/NOT_FOUND/);
+    assert.deepEqual(await fingerprint(),before);
+    assert.equal(await c('claim',{kind:'worker'}),null);
+  } finally {
+    await side.close();
+    await rm(home,{recursive:true,force:true});
+  }
+});

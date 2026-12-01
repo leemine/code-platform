@@ -69,12 +69,27 @@ export class WorkbenchRooms {
     return { accepted: true, id, seq }
   }
 
+  currentMembership(scope: { roomId: string, project: string, membership: string }, actor: string) {
+    const room = this.store.get<Room>('workbench-room', scope.roomId)
+    return Boolean(room && room.project === scope.project && this.allows(room, actor)
+      && this.membership(room, actor) === scope.membership)
+  }
+
+  private membership(room: Room, actor: string) {
+    return room.owner === actor ? key('owner', room.id, actor)
+      : room.members.find(member => member.id === actor)?.joined ?? key('original-membership', room.id, actor)
+  }
+
   canDispatch(ticketId: string) {
     const roomId = this.store.get<string>('workbench-ticket-room', ticketId)
     const room = roomId && this.store.get<Room>('workbench-room', roomId)
-    if (!room) return true
+    if (!room) return !roomId
     const item = room.tickets?.find(ticket => ticket.ticketId === ticketId)
-    return item?.dependencies.every(id => Boolean(room.accepted?.[id])) ?? false
+    if (item) return item.dependencies.every(id => Boolean(room.accepted?.[id]))
+    const ticket = this.store.tickets.get(ticketId)
+    const request = ticket && this.store.get<{ roomScope?: { roomId: string, project: string, membership: string } }>(
+      'request', ticket.origin.triggerId)
+    return Boolean(request?.roomScope && this.currentMembership(request.roomScope, ticket!.mandate.actor.id))
   }
 
   prerequisites(ticketId: string) {
@@ -86,7 +101,7 @@ export class WorkbenchRooms {
   }
 
   dispatch(method: string, params: Record<string, unknown>, actor: string, accounts: string[],
-           openTicket: (args: Record<string, unknown>) => { ticket?: { id: string } }) {
+           openTicket: (args: Record<string, unknown>, scope?: { roomId: string, project: string, membership: string }) => { ticket?: { id: string } }) {
     // The Gateway supplies its configured project to this private coordinator after authenticating the actor.
     const project = Id.parse(params.project_scope)
     if (method === 'workbench_rooms') {
@@ -120,6 +135,31 @@ export class WorkbenchRooms {
       'workbench_room_publish', 'workbench_room_access'].includes(method) ? 'owner'
       : method === 'workbench_room_accept' || method === 'workbench_room_decide' ? 'decide' : 'member'
     const room = this.owned(params.room_id, project, actor, privilege)
+    if (method === 'workbench_room_personal_trial') {
+      const id = z.uuid().parse(params.operation_id)
+      const snapshot = this.reports.trialSource(room, params.receipt_id)
+      const excerpt = Body.parse(params.excerpt)
+      if (snapshot.at !== params.version || !snapshot.summary.includes(excerpt)) return this.reject('STALE_INTERACTION')
+      const membership = this.membership(room, actor)
+      const command = key('personal-trial', project, actor, id)
+      const digest = key(room.id, membership, snapshot.id, snapshot.at, excerpt, Body.parse(params.text), JSON.stringify(params.execution))
+      const prior = this.store.get<{ digest: string, ticketId: string }>('trial-command', command)
+      if (prior && prior.digest !== digest) return this.reject('CONFLICT')
+      if (prior) return { topicId: id, ticketId: prior.ticketId }
+      const result = openTicket({ owner: actor, topic_id: id, operation_id: command,
+        execution: params.execution, text: params.text,
+        evidence: { citation: { receiptId: snapshot.id, roomId: room.id, version: snapshot.at }, content: excerpt } })
+      if (!result.ticket) return this.reject('ROUTE_REJECTED')
+      this.store.put('trial-command', command, { digest, ticketId: result.ticket.id })
+      this.store.put('personal-trial-origin', result.ticket.id, room.id)
+      return { topicId: id, ticketId: result.ticket.id }
+    }
+    if (method === 'workbench_room_route') {
+      const id = z.uuid().parse(params.operation_id)
+      return openTicket({ owner: actor, topic_id: id, operation_id: id, text: Body.parse(params.text), execution: params.execution },
+        { roomId: room.id, project, membership: this.membership(room, actor) })
+    }
+    if (method === 'workbench_room_share_summary') return this.reports.shareSummary(room, actor, params)
     if (method === 'workbench_room_receipt_candidates') return this.reports.candidates(room, params)
     if (method === 'workbench_room_receipts') return this.reports.receipts(room, actor, params)
     if (method === 'workbench_room_publish') return this.reports.publish(room, actor, params)

@@ -140,3 +140,33 @@ async def test_rollout_requires_an_explicit_room_id():
     for invalid in (["*"], room, [room, room], [None]):
         with pytest.raises(ValueError, match="worker_receipt_rooms"):
             await initialize(worker_receipt_rooms=invalid)
+
+
+@pytest.mark.asyncio
+async def test_trial_and_summary_endpoints_bind_authenticated_actor_and_room():
+    plugin = SimpleNamespace(settings={"worker_receipt_rooms": ["pilot", "receipt-only"], "scoped_trial_rooms": ["pilot"], "expert_skills": {"w-review": ["qa"]}})
+    api = TicketAPI(plugin, "http://testserver")
+    api._owner = AsyncMock(return_value="member")
+    api._call = AsyncMock(return_value={})
+    api.workbench.catalog = SimpleNamespace(experts=[{"id": "w-review", "key": "v1", "procedure": "review"}])
+    app = FastAPI()
+    for route in api.workbench.routes():
+        app.add_api_route(route.path, route.endpoint, methods=list(route.methods))
+    base = "/api/superagent/v1/workbench/projects/"
+    trial = {"id": str(uuid4()), "receiptId": "receipt", "excerpt": "shared", "version": "v",
+             "text": "calculate", "expertId": "w-review"}
+    summary = {"operationId": "own-result", "version": "v", "summary": "selected"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        for action, payload, method in [
+            ("personal-trials", trial, "workbench_room_personal_trial"),
+            ("personal-result-shares", summary, "workbench_room_share_summary"),
+            ("route", {"id": str(uuid4()), "text": "dispatch"}, "workbench_room_route"),
+        ]:
+            assert (await client.post(base + "pilot/" + action, json=payload)).status_code == 200
+            assert api._call.await_args.args == (method, "member")
+            assert api._call.await_args.kwargs["room_id"] == "pilot"
+            api._call.reset_mock()
+            assert (await client.post(base + "pilot/" + action, json={**payload, "owner": "someone"})).status_code == 400
+            assert (await client.post(base + "other/" + action, json=payload)).status_code == 404
+            assert (await client.post(base + "receipt-only/" + action, json=payload)).status_code == 404
+            api._call.assert_not_awaited()

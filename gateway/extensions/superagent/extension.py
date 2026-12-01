@@ -54,6 +54,10 @@ class SuperAgentPlugin(ApplicationPluginExtension):
             isinstance(room, str) and re.fullmatch(r"[a-f0-9]{32}", room) for room in rooms
         ) or len(rooms) != len(set(rooms)):
             raise ValueError("superagent.worker_receipt_rooms must list unique room IDs")
+        trial_rooms = self.settings.get("scoped_trial_rooms", [])
+        if (not isinstance(trial_rooms, list) or not all(isinstance(room, str) and room in rooms for room in trial_rooms)
+                or len(trial_rooms) != len(set(trial_rooms))):
+            raise ValueError("superagent.scoped_trial_rooms must list unique enabled receipt rooms")
         dispatch_mode = self.settings.get("team_dispatch_mode")
         if dispatch_mode not in (None, "autonomous", "scheduled"):
             raise ValueError("superagent.team_dispatch_mode must be autonomous or scheduled")

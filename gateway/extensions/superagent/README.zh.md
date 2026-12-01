@@ -42,3 +42,5 @@ Team 的正式复审沿用 WorkSwarm 原生调度。试点实例开启 `modes.te
 会话历史保存在所属账号原有 Code 容器中。群库保存回执摘要、来源关联与授权。Gateway 重启后，已获授权的成员可以直接读取仍在运行的原实例。Gateway 核对物理实例与持久绑定，通过独立的只读 RPC 取页；群主无需上线。原实例或读取服务不可用时，页面提示读取失败。已有回执缺少可核验来源、原生群消息只有投递确认时，继续显示摘要。
 
 共享宿主直连时，为 Gateway 和 AgentServer 配置原有的 `JIUWENSWARM_APPLICATION_WORKER_KEY_FILE`，仅这两个服务可读。账号云容器沿用原有的实例级服务认证。
+
+群路由、个人试算与摘要回群使用独立的 `superagent.scoped_trial_rooms` 名单，默认为空。每个试点群也须在 `worker_receipt_rooms` 中。移除试点后，新操作被拒绝，已发布回执仍按原成员权限读取。

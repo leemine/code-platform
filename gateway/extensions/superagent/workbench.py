@@ -101,6 +101,30 @@ class ReceiptSelection(BaseModel):
     operationId: str = Field(min_length=1, max_length=160)
 
 
+class PersonalSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operationId: str = Field(min_length=1, max_length=160)
+    version: str = Field(min_length=1, max_length=160)
+    summary: str = Field(min_length=1, max_length=4000)
+
+
+class PersonalTrial(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    receiptId: str = Field(min_length=1, max_length=160)
+    version: str = Field(min_length=1, max_length=160)
+    excerpt: str = Field(min_length=1, max_length=8000)
+    text: str = Field(min_length=1, max_length=12000)
+    expertId: str = Field(min_length=1, max_length=160)
+
+
+class RoomRoute(BaseModel):
+    expertId: str | None = Field(default=None, min_length=1, max_length=160)
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    text: str = Field(min_length=1, max_length=12000)
+
+
 class ReceiptAccess(BaseModel):
     model_config = ConfigDict(extra="forbid")
     memberId: str = Field(min_length=1, max_length=160)
@@ -259,6 +283,9 @@ class WorkbenchAPI:
             HTTPRouteContribution("/api/superagent/v1/workbench/projects/{room_id}", self.project_room),
             HTTPRouteContribution("/api/superagent/v1/workbench/projects/{room_id}/history", self.project_room_history),
             HTTPRouteContribution(projects + "/receipts", self._receipt_route(self.receipts), ("GET", "POST")),
+            HTTPRouteContribution(projects + "/personal-trials", self._receipt_route(self.personal_trial), ("POST",)),
+            HTTPRouteContribution(projects + "/personal-result-shares", self._receipt_route(self.share_summary), ("POST",)),
+            HTTPRouteContribution(projects + "/route", self._receipt_route(self.room_route), ("POST",)),
             HTTPRouteContribution(projects + "/receipt-candidates", self._receipt_route(self.receipt_candidates)),
             HTTPRouteContribution(projects + "/receipts/{receipt_id}/access", self._receipt_route(self.receipt_access), ("POST",)),
             HTTPRouteContribution(projects + "/receipts/{receipt_id}/history", self._receipt_route(self.receipt_history)),
@@ -302,6 +329,9 @@ class WorkbenchAPI:
             if index == len(reports) - 1:
                 url = f"/workbench/#{entry['id']}"
                 artifact = {"url": url, "text": text, "citation": entry.get("citation")}
+                if ticket.get("trialRoom") and item.get("state") == "ready" and item in entry.get("reports", []):
+                    artifact["share"] = {"roomId": ticket["trialRoom"], "operationId": item["id"],
+                                         "version": item["at"], "actor": owner}
                 text = f"{text}\n{url}"
             messages.append({"id": item["id"], "text": text, "at": item["at"], "kind": "reply", "by": "小需",
                              "expertId": item.get("expertId"), **({"groupReply": item["groupReply"]} if item.get("groupReply") else {})})
@@ -486,12 +516,17 @@ class WorkbenchAPI:
     def _receipts_enabled(self, room_id):
         return room_id in self.tickets.plugin.settings.get("worker_receipt_rooms", ())
 
+    def _trial_enabled(self, room_id):
+        return room_id in self.tickets.plugin.settings.get("scoped_trial_rooms", ())
+
     def _receipt_route(self, handler):
         async def endpoint(request: Request):
             headers = {"Cache-Control": "private, no-store"}
             try:
                 actor = await self._room_actor(request)
                 room_id = request.path_params["room_id"]
+                if handler in (self.personal_trial, self.room_route, self.share_summary) and not self._trial_enabled(room_id):
+                    raise HTTPException(404, detail="NOT_FOUND")
                 if not self._receipts_enabled(room_id):
                     if handler != self.receipts or request.method != "GET":
                         raise HTTPException(404, detail="NOT_FOUND")
@@ -520,7 +555,26 @@ class WorkbenchAPI:
         page = self._receipt_query(request, ReceiptListPage)
         result = await self.tickets._call("workbench_room_receipts", actor, room_id=room_id,
                                           **page.model_dump(exclude_none=True))
-        return {**result, "enabled": True}
+        return {**result, "enabled": True, "trialEnabled": self._trial_enabled(room_id)}
+
+    async def personal_trial(self, request, actor, room_id):
+        data = await self.tickets._body(request, PersonalTrial)
+        execution = self.execution(WorkbenchInput(id=data.id, projectId=PROJECT, text=data.text, expertId=data.expertId))
+        return await self.tickets._call("workbench_room_personal_trial", actor, room_id=room_id,
+                                        operation_id=str(data.id), receipt_id=data.receiptId, version=data.version,
+                                        excerpt=data.excerpt, text=data.text, **execution)
+
+    async def share_summary(self, request, actor, room_id):
+        data = await self.tickets._body(request, PersonalSummary)
+        return await self.tickets._call("workbench_room_share_summary", actor, room_id=room_id,
+                                        operation_id=data.operationId, version=data.version, summary=data.summary)
+
+    async def room_route(self, request, actor, room_id):
+        data = await self.tickets._body(request, RoomRoute)
+        return await self.tickets._call("workbench_room_route", actor, room_id=room_id,
+                                        operation_id=str(data.id), text=data.text,
+                                        **self.execution(WorkbenchInput(id=data.id, projectId=PROJECT,
+                                                                       text=data.text, expertId=data.expertId)))
 
     async def receipt_candidates(self, request, actor, room_id):
         page = self._receipt_query(request, ReceiptListPage)

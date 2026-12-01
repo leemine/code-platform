@@ -7,6 +7,7 @@ export interface WorkerBinding {
   project_dir: string
   owner: string
   project?: string
+  runtimeProject?: string
 }
 
 interface Operation {

@@ -26,7 +26,8 @@ const Expert = z.object({
 const Execution = z.object({ mode: z.enum(['single', 'team']), expert: Expert.optional(),
   dispatchMode: z.enum(['autonomous', 'scheduled']).optional(), group: z.literal(true).optional() }).strict()
 type Execution = z.infer<typeof Execution>
-type RequestRecord = { owner: string, triggerId: string, ticketId?: string, digest: string,
+type RoomScope = { roomId: string, project: string, membership: string }
+type RequestRecord = { roomScope?: RoomScope, owner: string, triggerId: string, ticketId?: string, digest: string,
   explicitFollow?: boolean, topicId?: string, citation?: unknown, execution?: Execution, mention?: string }
 type Topic = { owner: string, triggerId: string }
 const Evidence = z.object({ citation: z.unknown(), content: z.string().max(8000) }).strict()
@@ -103,7 +104,7 @@ function projection(ticket: Ticket) {
   const stop = operations.findLast(operation => operation.kind === 'stop')
   const execution = store.get<RequestRecord>('request', ticket.origin.triggerId)?.execution
   return {
-    id: ticket.id, title: ticket.title, stage: ticketStage(ticket), outcome: ticket.ended?.outcome,
+    id: ticket.id, trialRoom: store.get<string>('personal-trial-origin', ticket.id), title: ticket.title, stage: ticketStage(ticket), outcome: ticket.ended?.outcome,
     assignments: ticket.assignments, attention: ticket.attention, session_id: binding?.session_id,
     report: latestAssignment(ticket)?.report, ended: ticket.ended,
     uncertain: operations.some(operation => operation.state === 'uncertain'),
@@ -131,7 +132,14 @@ function requestProjection(record: RequestRecord) {
   }
 }
 
-function receive(params: Args, follow: boolean) {
+function matchesRoute(ticket: Ticket, request: RequestRecord) {
+  const room = store.get<string>('workbench-ticket-room', ticket.id)
+  return ticket.mandate.actor.id === request.owner && room === request.roomScope?.roomId
+    && ticket.ended?.by !== 'human'
+    && (!request.roomScope || projectRooms.currentMembership(request.roomScope, request.owner))
+}
+
+function receive(params: Args, follow: boolean, roomScope?: RoomScope) {
   const owner = user(params.owner)
   const requestId = Identifier.parse(params.operation_id)
   const text = Text.parse(params.text)
@@ -149,7 +157,7 @@ function receive(params: Args, follow: boolean) {
     : key('payload', ticketId ?? '', text)
   const prior = store.get<RequestRecord>('request', triggerId)
   if (prior) {
-    if (prior.digest !== digest) throw new Refusal('CONFLICT')
+    if (prior.digest !== digest || prior.roomScope?.roomId !== roomScope?.roomId || prior.roomScope?.membership !== roomScope?.membership) throw new Refusal('CONFLICT')
     return requestProjection(prior)
   }
   const ticket = ticketId ? ownedTicket(ticketId, owner) : undefined
@@ -174,7 +182,7 @@ function receive(params: Args, follow: boolean) {
     human: true, addressed: 'direct', text, at: new Date().toISOString(),
     channel: { source, thread, address: { messageId: triggerId } }, meta: {},
   }
-  const record = { owner, triggerId, ticketId, digest, explicitFollow: follow,
+  const record = { owner, triggerId, ticketId, digest, explicitFollow: follow, roomScope,
     topicId, citation: evidence?.citation, execution, mention }
   store.put('request', triggerId, record)
   if (evidence) store.put('reference', triggerId, evidence.content)
@@ -197,6 +205,7 @@ function receive(params: Args, follow: boolean) {
       const result = engine.decide(triggerId, { kind: 'accept', evalId: candidate.evalId,
         title, scope: title, reason: { code: 'explicitRouted' }, note: text })
       if (!result.ticketId) throw new Refusal('ROUTE_REJECTED')
+      if (roomScope) store.put('workbench-ticket-room', result.ticketId, roomScope.roomId)
       store.put('request', triggerId, { ...record, ticketId: result.ticketId })
       store.put('router_decision', triggerId, { action: 'accept', reason: 'Explicit Workbench dispatch' })
       return requestProjection({ ...record, ticketId: result.ticketId })
@@ -272,20 +281,35 @@ function claim(kind: string, authorizedOwners?: Set<string>) {
         settle(operation)
         continue
       }
-      const tickets = store.tickets.list().filter(ticket => ticket.mandate.actor.id === trigger.actor.id
-        && ticket.ended?.by !== 'human').slice(0, 20).map(ticket => ({ id: ticket.id, title: ticket.title }))
+      const request = store.get<RequestRecord>('request', trigger.id)!
+      if (request.roomScope && !projectRooms.currentMembership(request.roomScope, request.owner)) {
+        settle(operation)
+        continue
+      }
+      const tickets = store.tickets.list().filter(ticket => matchesRoute(ticket, request)).slice(0, 20).map(ticket => ({ id: ticket.id, title: ticket.title }))
       engine.candidateDelivered(candidate.evalId)
+      store.put('route-candidates', operation.id, tickets.map(item => item.id))
       settle(operation, 'claimed')
       return { ...operation, owner: trigger.actor.id, text: trigger.text, tickets }
     }
     const ticket = kind === 'stop' ? store.tickets.get(operation.ticketId!) : activeTicket(operation)
     if (!ticket) { settle(operation); continue }
+    const roomScope = store.get<RequestRecord>('request', ticket.origin.triggerId)?.roomScope
+    if (kind === 'worker' && roomScope && !projectRooms.currentMembership(roomScope, ticket.mandate.actor.id)) {
+      settle(operation)
+      continue
+    }
     if (operation.kind === 'start' && !projectRooms.canDispatch(ticket.id)) continue
     const binding = store.get<Binding>(operation.kind === 'assist' ? 'assist_binding' : 'binding',
       operation.kind === 'assist' ? operation.id : ticket.id)
     const owner = ticket.mandate.actor.id
     if (authorizedOwners && !authorizedOwners.has(owner)) continue
+    const originRequest = store.get<RequestRecord>('request', ticket.origin.triggerId)
+    const personalTrial = Boolean(store.get('personal-trial-origin', ticket.id))
+    const memberRoom = roomScope && store.get<{ owner: string }>('workbench-room', roomScope.roomId)?.owner !== owner
+    const workspace = personalTrial ? 'personal' : memberRoom ? 'room' : undefined
     const execution = store.get<RequestRecord>('request', operation.triggerId ?? ticket.origin.triggerId)?.execution
+      ?? (workspace ? originRequest?.execution : undefined)
     if (kind === 'stop') {
       if (all.some(item => item.ticketId === ticket.id && item.kind === 'assist' && item.state === 'claimed'
           && !store.get('assist_binding', item.id))) continue
@@ -315,7 +339,7 @@ function claim(kind: string, authorizedOwners?: Set<string>) {
     settle(operation, 'claimed')
     return {
       ...operation, inputIds, owner, session_id: binding?.session_id, project_dir: binding?.project_dir,
-      execution,
+      execution, workspace, runtimeProject: store.get<Binding>('binding', ticket.id)?.runtimeProject,
       title: ticket.title,
       instruction: operation.kind === 'assist' ? 'Provide scoped expert assistance for the existing Ticket.' : ticket.execution?.assignment, original: origin?.text,
       reference: origin && store.get<string>('reference', origin.id), inputs,
@@ -368,7 +392,7 @@ function topics(owner: string, topicId?: string) {
     }).slice(-100)
 }
 
-function workbenchMessage(params: Args) {
+function workbenchMessage(params: Args, scope?: RoomScope) {
   const owner = user(params.owner)
   const topicId = Identifier.parse(params.topic_id)
   const known = store.get<Topic>('topic', key('topic', owner, topicId))
@@ -379,7 +403,7 @@ function workbenchMessage(params: Args) {
     if (!ticket) throw new Refusal('CONFLICT')
     return receive({ ...params, ticket_id: ticket.id }, true)
   }
-  const result = receive(params, false)
+  const result = receive(params, false, scope)
   if (known && known.triggerId !== result.id) throw new Refusal('CONFLICT')
   if (!known) store.put('topic', key('topic', owner, topicId), { owner, triggerId: result.id })
   return result
@@ -454,16 +478,19 @@ function dispatch(method: string, params: Args) {
     const router = Decision.parse(params.decision)
     const request = store.get<RequestRecord>('request', triggerId)!
     user(request.owner)
+    if (request.roomScope && !projectRooms.currentMembership(request.roomScope, request.owner)) throw new Refusal('FORBIDDEN')
     if (request.explicitFollow) throw new Refusal('CONFLICT')
     let ticketId: string | undefined
     if (router.action === 'attach') {
       const target = ownedTicket(router.ticket_id, request.owner)
+      if (!matchesRoute(target, request) || !store.get<string[]>('route-candidates', operation.id)?.includes(target.id)) throw new Refusal('NOT_FOUND')
       if (projection(target).uncertain) throw new Refusal('EXECUTION_UNCERTAIN')
       ticketId = engine.attach(target.id, triggerId, router.instruction).id
     } else if (router.action === 'accept') {
       ticketId = engine.decide(triggerId, { kind: 'accept', evalId: current.evalId,
         title: router.title, scope: router.title, reason: { code: 'explicitRouted' }, note: router.instruction }).ticketId
       if (!ticketId) throw new Refusal('ROUTE_REJECTED')
+      if (request.roomScope) store.put('workbench-ticket-room', ticketId, request.roomScope.roomId)
     } else {
       engine.decide(triggerId, { kind: 'ignore', evalId: current.evalId, reason: router.reason })
     }
@@ -474,8 +501,12 @@ function dispatch(method: string, params: Args) {
   }
   const ticket = activeTicket(operation)
   if (method === 'dispatchable' && ['start', 'deliver', 'assist'].includes(operation.kind)) {
-    if (!ticket) settle(operation)
-    return Boolean(ticket)
+    const scope = ticket && store.get<RequestRecord>('request', ticket.origin.triggerId)?.roomScope
+    if (!ticket || (scope && !projectRooms.currentMembership(scope, ticket.mandate.actor.id))) {
+      settle(operation)
+      return false
+    }
+    return true
   }
   if (method === 'bound' && operation.kind === 'start') {
     const id = operation.ticketId!
@@ -483,15 +514,16 @@ function dispatch(method: string, params: Args) {
     const sessionId = Identifier.parse(params.session_id)
     const projectDir = z.string().min(1).max(4096).parse(params.project_dir)
     const project = Identifier.optional().parse(params.project_scope)
+    const runtimeProject = Identifier.optional().parse(params.runtime_project)
     if (existing && (existing.session_id !== sessionId || existing.project_dir !== projectDir
-      || (existing.project && project && existing.project !== project))) {
+      || (existing.project && project && existing.project !== project) || existing.runtimeProject !== runtimeProject)) {
       throw new Refusal('SESSION_CONFLICT')
     }
     const stored = store.tickets.get(id)!
     const previous = store.get<string>('session_ticket', sessionId)
     if (previous && (previous !== id || !existing)) throw new Refusal('SESSION_CONFLICT')
     store.put('session_ticket', sessionId, id)
-    if (!existing) store.put('binding', id, { session_id: sessionId, project_dir: projectDir, owner: stored.mandate.actor.id, project })
+    if (!existing) store.put('binding', id, { session_id: sessionId, project_dir: projectDir, owner: stored.mandate.actor.id, project, runtimeProject })
     if (ticket) engine.assignmentStarted(ticket.id, operation.assignmentId!)
     return Boolean(ticket)
   }
@@ -499,16 +531,17 @@ function dispatch(method: string, params: Args) {
     const sessionId = Identifier.parse(params.session_id)
     const projectDir = z.string().min(1).max(4096).parse(params.project_dir)
     const project = Identifier.optional().parse(params.project_scope)
+    const runtimeProject = Identifier.optional().parse(params.runtime_project)
     const existing = store.get<Binding>('assist_binding', operation.id)
     if (existing) {
       if (existing.session_id !== sessionId || existing.project_dir !== projectDir
-        || (existing.project && project && existing.project !== project)
+        || (existing.project && project && existing.project !== project) || existing.runtimeProject !== runtimeProject
         || store.get('session_ticket', sessionId) !== operation.ticketId) throw new Refusal('SESSION_CONFLICT')
       return Boolean(ticket)
     }
     if (store.get('session_ticket', sessionId)) throw new Refusal('SESSION_CONFLICT')
     store.put('session_ticket', sessionId, operation.ticketId!)
-    store.put('assist_binding', operation.id, { session_id: sessionId, project_dir: projectDir, owner: ticket?.mandate.actor.id, project })
+    store.put('assist_binding', operation.id, { session_id: sessionId, project_dir: projectDir, owner: ticket?.mandate.actor.id, project, runtimeProject })
     return Boolean(ticket)
   }
   if (!ticket) { settle(operation); return null }

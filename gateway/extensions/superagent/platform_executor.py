@@ -55,16 +55,32 @@ class PlatformExecutor:
             raise PlatformExecutionError(str(payload.get("code") or "PLATFORM_REQUEST_FAILED"))
         return payload
 
+    async def create_workspace(self, user_id, ticket_id, kind):
+        if kind not in {"personal", "room"}:
+            raise PlatformExecutionError("INVALID_WORKSPACE_KIND")
+        name = f"wb-{kind}-{ticket_id}"
+        result = await self._request(ReqMethod.PROJECT_CREATE, f"superagent-project-{ticket_id}", user_id,
+                                     {"name": name, "work_mode": "code"})
+        project = result.get("project") or {}
+        directory = Path(result.get("project_dir") or "")
+        project_id = result.get("project_id")
+        if (not isinstance(project_id, str) or not project_id or project_id == self.project_id
+                or project.get("name") != name or result.get("work_mode") != "code"
+                or not directory.is_absolute() or directory.name != name or result.get("restored") is not False):
+            raise PlatformExecutionError("WORKSPACE_BINDING_UNCONFIRMED")
+        return project_id
+
     async def create(self, user_id: str, create_token: str, title: str, *, execution=None) -> tuple[str, str]:
         mode, provider = self._mode(execution)
         if (execution or {}).get("group"):
             return await self._create_group(user_id, create_token, title)
+        project = (execution or {}).get("runtimeProject", self.project_id)
         result = await self._request(
             ReqMethod.SESSION_CREATE,
             f"superagent-create-{create_token}",
             user_id,
             {
-                "project_id": self.project_id,
+                "project_id": project,
                 "execution_provider": provider,
                 "mode": mode,
                 **({"is_swarm": True} if mode == "team" else {}),
@@ -80,7 +96,7 @@ class PlatformExecutor:
         if not isinstance(session_id, str) or not session_id:
             raise PlatformExecutionError("SESSION_ID_UNCONFIRMED")
         project_dir = result.get("projectDir")
-        if result.get("projectId") != self.project_id or not isinstance(project_dir, str) \
+        if result.get("projectId") != project or not isinstance(project_dir, str) \
                 or not Path(project_dir).is_absolute():
             raise PlatformExecutionError("PROJECT_BINDING_UNCONFIRMED")
         if result.get("workMode") != "code":
@@ -140,9 +156,10 @@ class PlatformExecutor:
         mode, provider = self._mode(execution)
         expert = (execution or {}).get("expert")
         permissions = {}
-        if mode == "code" and not expert:
+        project = (execution or {}).get("runtimeProject", self.project_id)
+        if mode == "code" and not expert and not (execution or {}).get("runtimeProject"):
             permissions[WORKER_PERMISSION_KEY] = sign_full_access(
-                session_id, user_id, self.project_id, provider, turn=(request_id, text),
+                session_id, user_id, project, provider, turn=(request_id, text),
             )
         group = (execution or {}).get("group")
         group_fields = {"type": "group_chat", "body": text, "client_message_id": request_id,
@@ -154,7 +171,7 @@ class PlatformExecutor:
                 "content": text,
                 "mode": mode,
                 "work_mode": "code",
-                "project_id": self.project_id,
+                "project_id": project,
                 "project_dir": project_dir,
                 "cwd": project_dir,
                 "execution_provider": provider,
