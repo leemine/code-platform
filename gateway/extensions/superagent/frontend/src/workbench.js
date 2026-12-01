@@ -728,12 +728,13 @@ __def('js/workbench-live.js', function (exports, __req) {
   }
 
   function roomDispatchStatus() {
-    if (!receipts.canRoute(projectRoom)) return '';
+    const checklistButton = projectRoom?.checklistsEnabled
+      ? '<button type="button" class="q" data-wb="room-checklists">引用验收清单</button>' : '';
+    if (!receipts.canRoute(projectRoom)) return checklistButton ? '<div class="quick-row">' + checklistButton + '</div>' : '';
     const entry = Array.from(rooms.values()).filter(item => item.groupDispatch?.roomId === projectRoom.id
       && item.groupDispatch.actor === roomActor)
       .sort((left, right) => right.messages[0].at.localeCompare(left.messages[0].at))[0];
-    const button = '<button type="button" class="q" data-wb="dispatch-room-task">请 AI 办事</button>' +
-      (projectRoom.checklistsEnabled ? '<button class="q" data-wb="room-checklists">引用验收清单</button>' : '');
+    const button = '<button type="button" class="q" data-wb="dispatch-room-task">请 AI 办事</button>' + checklistButton;
     if (!entry) return '<div class="quick-row">' + button + '</div>';
     const { action, state, summary } = entry.groupDispatch;
     const label = { attach: '续办群工单', accept: '新建群工单', ignore: '无需派工', uncertain: '派工状态待确认' }[action] || '正在派工';
