@@ -90,3 +90,11 @@ Select the PM, use-case author, prototype designer, architect and reviewer in th
 In a monthly loan room with an adopted PM plan, open the prototype, design and final checklist directly from their tickets. A reviewer can replay the callbacks and sign the version they inspected. Members can reopen signed content. Owners can also open the original execution session. The final checklist pins both signed inputs. Conflicting notification rules or callback results block final acceptance. Existing summary-only archives remain readable.
 
 Choose **查看归档** on an archived monthly room to open its accepted chapters directly. Each chapter shows the recorded summary, signature and version, with pinned prerequisites and a read-only deliverable preview when available. Older summary-only chapters display their original text.
+
+### Resuming an uncertain product manager start
+
+For a monthly room, add its ID to both `superagent.worker_model.monthly_rooms` and `superagent.worker_model.rooms`. Limit the pilot with `canary_actors` and grant the room owner access in `grants_file`. An operator can use `catalog_file` to supply a dedicated Gateway model catalog with an absolute file path. Restrict access to the Gateway service account. The account Worker needs the managed OpenCode launcher.
+
+When the first start has an uncertain outcome, the owner can enter a follow-up and select **核对失败记录并续办原工单**. The Worker checks the original owner, project and session. Recovery requires a single matching user input followed by its terminal error and no native OpenCode binding. The coordinator records the failed start and sends the new input to the same ticket and session. Incomplete histories remain pending verification.
+
+![Monthly room owner recovery control](images/monthly-pm-recovery.png)
