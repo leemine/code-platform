@@ -148,14 +148,16 @@ class AccountStore:
             )
         token = secrets.token_urlsafe(32)
         with self.connect() as db:
-            db.execute(
-                "INSERT INTO login_sessions(digest,user_id,expires) VALUES (?,?,?)",
-                (
-                    hashlib.sha256(token.encode()).hexdigest(),
-                    row["user_id"],
-                    time.time() + self.ttl,
-                ),
+            # Password verification is deliberately outside the write lock. Pin
+            # the verified hash at issuance so a concurrent reset wins cleanly.
+            issued = db.execute(
+                "INSERT INTO login_sessions(digest,user_id,expires) "
+                "SELECT ?,user_id,? FROM accounts WHERE user_id=? AND password_hash=?",
+                (hashlib.sha256(token.encode()).hexdigest(), time.time() + self.ttl,
+                 row["user_id"], row["password_hash"]),
             )
+            if not issued.rowcount:
+                raise AccountError("INVALID_CREDENTIALS", "invalid username or password", 401)
         return {**self.session(token), "token": token}
 
     def session(self, token):
