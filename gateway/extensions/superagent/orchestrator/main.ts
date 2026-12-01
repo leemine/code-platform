@@ -199,7 +199,7 @@ function receive(params: Args, follow: boolean, roomScope?: RoomScope) {
     }
   } else {
     engine.evaluateDue()
-    if (execution) {
+    if (execution || roomScope?.newOnly) {
       const candidate = engine.candidate(triggerId)
       if (!candidate) throw new Refusal('ROUTE_REJECTED')
       const title = text.split('\n')[0]!.slice(0, 140)

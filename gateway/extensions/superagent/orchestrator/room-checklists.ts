@@ -73,7 +73,9 @@ export class RoomChecklists {
         assets: available, drafts: work.map(row => {
           const ticket = this.ticket(row)
           const asset = this.store.get<Asset>(assets, row.version)!
-          return { ...row, items: row.selected.map(i => asset.content.items[i]), ticketId: ticket?.id, ready: ticket && latestAssignment(ticket)?.report?.state === 'ready' }
+          const previousRoute = row.trigger && !ticket ? this.store.get<{ action: string }>('router_decision', row.trigger) : undefined
+          return { ...row, ...(previousRoute?.action === 'ignore' ? { dispatchIgnored: true } : {}),
+            items: row.selected.map(i => asset.content.items[i]), ticketId: ticket?.id, ready: ticket && latestAssignment(ticket)?.report?.state === 'ready' }
         }), decider, owner: room.owner === actor }
     }
     if (action === 'source') return this.source(room, data.source)

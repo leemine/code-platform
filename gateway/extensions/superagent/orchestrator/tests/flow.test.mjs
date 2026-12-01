@@ -814,8 +814,10 @@ test('same actor routes within a room and shares one independent summary without
     assert.deepEqual(ready.items,content.items);
     const sent = await act(bob,'send',{id:draft.id});
     assert.deepEqual(await act(bob,'send',{id:draft.id}),{id:sent.id});
-    const routed = await route(side,{action:'accept',title:'到账通知验证',instruction:'执行检查',reason:'new'});
-    assert.deepEqual(routed.tickets,[]);
+    assert.ok(sent.ticket?.id);
+    assert.equal(await c('claim',{kind:'route'}),null);
+    assert.equal((await checklists(bob)).drafts[0].ticketId,sent.ticket.id);
+    assert.deepEqual(await fingerprint(),before);
     const work = await c('claim',{kind:'worker'});
     assert.match(work.reference,/两笔流水/);
     await c('bound',{operation_id:work.id,session_id:'checklist-session',project_dir:home,project_scope:'p'});

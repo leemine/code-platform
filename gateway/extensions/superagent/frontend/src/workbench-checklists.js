@@ -63,7 +63,7 @@ __def('js/workbench-checklists.js', function (exports, __req) {
             (state.owner && c.status === 'reviewed' ? btn('publish','批准本群试用',c.id) : '') +
             (state.owner && c.status === 'published' ? btn('disable','停用版本',c.id) : '') + '</details>').join('') +
           '<h4>已采用的工单草案</h4>' + state.drafts.map(row => '<details><summary>' + esc(row.task) +
-            ' · ' + (row.trigger ? '已提交派工' : '草案') + '</summary><p>引用版本 ' + esc(row.version) + '</p>' +
+            ' · ' + (row.dispatchIgnored ? '原派工未建单' : row.trigger ? '已提交派工' : '草案') + '</summary><p>引用版本 ' + esc(row.version) + '</p>' +
             (row.items || []).map(i => '<p>' + esc(i.action) + ' → ' + esc(i.expected) + '</p>').join('') +
             (!row.trigger && !row.plan && row.actor === room.actor ? btn('send','确认派发这张新工单',row.id) : '') +
             (!row.trigger && row.actor === room.actor ? btn('discard','撤销本次采用',row.id) : '') +
