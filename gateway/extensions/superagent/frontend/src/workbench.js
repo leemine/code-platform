@@ -294,6 +294,42 @@ __def('js/workbench-live.js', function (exports, __req) {
     }
   }
 
+  async function dispatchRoomTask() {
+    const chat = sharedRoom();
+    const input = document.getElementById('composerInput');
+    const actor = roomActor;
+    if (posting || !chat || chat.denied || !receipts.canRoute(projectRoom)
+      || input?.dataset.workbenchRoom !== chat.id || input.dataset.workbenchActor !== actor) return;
+    const text = input.value.trim();
+    if (!text) { toast('请先输入要办理的任务。', 'warn'); return; }
+    if (roomMentions(chat).length) { toast('请先移除对成员的提醒，再提交 AI 任务。', 'warn'); return; }
+    const draft = roomDraft(chat.id);
+    const command = draft.route?.text === text ? draft.route : { id: messageId(), text };
+    draft.route = command;
+    posting = true;
+    try {
+      await api(roomPath(chat) + '/route', command, actor);
+      if (roomActor !== actor || roomDrafts.get(chat.id) !== draft) return;
+      delete draft.route;
+      if (draft.text.trim() === text) {
+        draft.text = '';
+        const current = document.getElementById('composerInput');
+        if (current?.dataset.workbenchRoom === chat.id && current.dataset.workbenchActor === actor
+          && current.value.trim() === text) current.value = '';
+      }
+      if (roomChat === chat) toast('已提交给群 Router。');
+      await refresh();
+    } catch (error) {
+      if (chat === roomChat) {
+        if (error.status === 401 || error.status === 403) failRoomAccess(chat, error);
+        else toast('派工尚未确认，可再次点击「请 AI 办事」重试。' + error.message, 'warn');
+      }
+    } finally {
+      posting = false;
+      if (roomChat === chat) emit();
+    }
+  }
+
   function title(room) {
     return room.ticket?.title || room.userText || '协作室任务';
   }
@@ -647,12 +683,29 @@ __def('js/workbench-live.js', function (exports, __req) {
       || '<div class="mp-foot">没有可提醒的成员</div>';
   }
 
+  function roomDispatchStatus() {
+    if (!receipts.canRoute(projectRoom)) return '';
+    const entry = Array.from(rooms.values()).filter(item => item.groupDispatch?.roomId === projectRoom.id
+      && item.groupDispatch.actor === roomActor)
+      .sort((left, right) => right.messages[0].at.localeCompare(left.messages[0].at))[0];
+    const button = '<button type="button" class="q" data-wb="dispatch-room-task">请 AI 办事</button>';
+    if (!entry) return '<div class="quick-row">' + button + '</div>';
+    const { action, state, summary } = entry.groupDispatch;
+    const label = { attach: '续办群工单', accept: '新建群工单', ignore: '无需派工', uncertain: '派工状态待确认' }[action] || '正在派工';
+    const status = { ready: '已完成', failed: '执行失败', blocked: '等待处理' }[state];
+    return `<div class="quick-row">${button}<details data-testid="group-dispatch-result">
+      <summary>我最近提交的任务 · ${esc(label)} ${esc(entry.ticket?.id || '')} ${esc(status || '')}</summary>
+      <div>${esc(entry.messages[0].text)}</div>
+      ${summary ? `<div>${esc(summary)}</div>` : ''}
+    </details></div>`;
+  }
+
   function roomComposerStatus() {
     if (!sharedRoom() || roomChat.denied) return '';
     const draft = roomDraft(roomChat.id);
     const selected = roomMentions(roomChat);
     const unread = roomChat.unreadCount;
-    return `${selected.length ? `<div class="quick-row" aria-label="提及的成员">
+    return `${roomDispatchStatus()}${selected.length ? `<div class="quick-row" aria-label="提及的成员">
       ${selected.map(id => `<button class="q" data-wb="remove-room-mention" data-id="${esc(id)}"
         aria-label="移除对 ${esc(id)} 的提醒">@${esc(id)} ×</button>`).join('')}</div>` : ''}
       ${unread ? `<div class="quick-row"><button class="q" data-wb="room-latest" data-testid="workbench-room-unread">
@@ -855,7 +908,9 @@ __def('js/workbench-live.js', function (exports, __req) {
     const button = event.target.closest('[data-wb]');
     if (!button) return;
     const { wb, id, version } = button.dataset;
-    if (wb === 'share-trial') {
+    if (wb === 'dispatch-room-task') {
+      await dispatchRoomTask();
+    } else if (wb === 'share-trial') {
       const artifact = rooms.get(selectedThread)?.artifact;
       if (!artifact?.share) return;
       const text = window.prompt('选取本次结果中要发回群的原文', artifact.text.slice(0,4000))?.trim();

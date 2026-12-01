@@ -24,7 +24,7 @@ function createFixture() {
   const accepted = new Map();
   const denied = new Set();
   const settings = { pageBudget: 7, failAfter: undefined, signedOut: false, members: [{ id: 'bob', role: 'decider' }],
-    loseResponse: true, waitForAck: undefined };
+    timeline: [], pilot: false, loseResponse: true, waitForAck: undefined };
   return {
     rooms, readCursor, submitted, denied, settings,
     async fetch(actor, path, options) {
@@ -38,7 +38,7 @@ function createFixture() {
       }
       if (url.pathname === '/workbench/room') {
         return Response.json(url.searchParams.get('view') === 'catalog'
-          ? { assets: [], experts: [], useCases: [], nativeTeam: true, nativeGroup: true } : []);
+          ? { assets: [], experts: [], useCases: [], nativeTeam: true, nativeGroup: true } : settings.timeline);
       }
       if (url.pathname === projects) {
         return Response.json(Object.entries(rooms).filter(([id]) => !denied.has(actor + ':' + id))
@@ -49,7 +49,18 @@ function createFixture() {
       const list = rooms[id];
       const member = actor + ':' + id;
       if (!list || denied.has(member)) return Response.json({ detail: 'NOT_FOUND' }, { status: 404 });
-      if (action === 'receipts') return Response.json({ enabled: false, receipts: [] });
+      if (action === 'receipts') {
+        const enabled = id === 'alpha' && settings.pilot;
+        return Response.json({ enabled, trialEnabled: enabled, receipts: [] });
+      }
+      if (action === 'route') {
+        assert.equal(expectedActor, actor);
+        if (!accepted.has(data.id)) {
+          accepted.set(data.id, true);
+          if (settings.loseResponse) throw new TypeError('response lost');
+        }
+        return Response.json({ id: 'trigger-id' });
+      }
       if (action === 'history') {
         assert.equal(expectedActor, actor);
         const after = Number(url.searchParams.get('after'));
@@ -240,4 +251,36 @@ test('room changes during a successful send do not leave a duplicate draft', asy
   assert.equal(submitted.length, 1);
   assert.equal(submitted[0].data.mentions, undefined);
   assert.match(view.get('[data-room-seq="81"]').textContent, /群成员有变化/);
+});
+
+
+test('group task retries one scoped route and shows only the current member and room result', async t => {
+  const fixture = createFixture();
+  fixture.settings.pilot = true;
+  const view = openRoom(t, fixture, 'bob');
+  const button = '[data-wb="dispatch-room-task"]';
+  await check(() => view.get(button));
+  view.change('#composerInput', '请复核总数', 'input');
+  view.get(button).click();
+  await check(() => fixture.submitted.some(item => item.path.endsWith('/route')));
+  await new Promise(resolve => setTimeout(resolve, 25));
+  view.get(button).click();
+  await check(() => view.get('#composerInput').value === '');
+  const calls = fixture.submitted.filter(item => !item.path.endsWith('/read'));
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.equal(calls[0].path, projects + '/alpha/route');
+  const item = (id, roomId, actor) => ({ id, phase: 'ready',
+    ticket: { id }, reads: [], messages: [{ id, text: '提交的任务', at: '2026-12-01T00:00:00Z' }],
+    groupDispatch: { roomId, actor, action: 'attach', state: 'ready', summary: id + '结果' } });
+  fixture.settings.timeline = [item('other-user', 'alpha', 'alice'), item('other-room', 'beta', 'bob'),
+    item('correct', 'alpha', 'bob')];
+  await view.refresh();
+  const row = view.get('[data-testid="group-dispatch-result"]');
+  assert.match(row.textContent, /续办群工单 correct 已完成/);
+  assert.match(row.textContent, /correct结果/);
+  assert.doesNotMatch(row.textContent, /other-/);
+  view.change('#workbench-project-room', 'beta');
+  await check(() => view.get('#composerInput')?.dataset.workbenchRoom === 'beta' && !view.get('#composerInput').disabled);
+  assert.equal(view.get(button), null);
 });
