@@ -618,6 +618,7 @@ test('published receipts identify primary and assist sessions and grant read acc
       const op = await c('claim', { kind: 'worker' });
       const bind = { operation_id: op.id, session_id: session, project_dir: home };
       if (project) bind.project_scope = project;
+      if (op.kind === 'assist') bind.runtime_project = 'bound-assist-workspace';
       await c('bound', bind);
       await c('bound', bind);
       await c('report', { operation_id: op.id, report: { state: 'ready', summary } });
@@ -672,7 +673,10 @@ test('published receipts identify primary and assist sessions and grant read acc
     assert.ok(!regularView.includes('worker-private-') && !regularView.includes(published.id));
     await assert.rejects(resolve(bob, published), /FORBIDDEN/);
     await assert.rejects(resolve(bob, other), /NOT_FOUND/);
-    assert.equal((await resolve(alice, peer)).sessionId, 'worker-private-assist');
+    const assistLocator = await resolve(alice, peer);
+    assert.equal(assistLocator.sessionId, 'worker-private-assist');
+    assert.equal(assistLocator.runtimeProject, 'bound-assist-workspace');
+    assert.ok(!JSON.stringify(list).includes('bound-assist-workspace'));
 
     const mutate = (receipt, enabled, command_id, expected_version) => c('workbench_room_access', {
       ...alice, receipt_id: receipt.id, viewer_id: 'bob', enabled, command_id, expected_version,

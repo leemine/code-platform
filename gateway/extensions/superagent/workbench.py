@@ -832,7 +832,7 @@ class WorkbenchAPI:
             raise HTTPException(403, detail="FORBIDDEN")
         result = await self._platform(self.tickets.plugin.executor.worker_history(
             viewer, binding["owner"], binding["sessionId"], grant_id=binding["authorizationVersion"],
-            cursor=page.cursor, limit=page.limit,
+            cursor=page.cursor, limit=page.limit, runtime_project=binding.get("runtimeProject"),
         ))
         if await self._room_actor(request) != viewer or not self._receipts_enabled(room_id):
             raise HTTPException(403, detail="FORBIDDEN")

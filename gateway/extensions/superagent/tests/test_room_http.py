@@ -63,11 +63,18 @@ async def test_worker_page_revalidates_before_delivery_and_gates_each_room():
         ok = await client.get(path, params={"grantVersion": "grant-1", "limit": "2"})
         assert ok.json() == {**page, "grantVersion": "grant-1"}
         assert "no-store" in ok.headers["cache-control"]
-        read.assert_awaited_once_with("bob", "alice", "worker-b", grant_id="grant-1", cursor=None, limit=2)
+        read.assert_awaited_once_with("bob", "alice", "worker-b", grant_id="grant-1", cursor=None, limit=2, runtime_project=None)
         assert api._owner.await_count == 2
         for call in api._call.await_args_list:
             assert call.args == ("workbench_room_resolve", "bob")
             assert call.kwargs == {"expected_version": "grant-1", "room_id": "pilot", "receipt_id": "b"}
+
+        scoped = {**binding, "runtimeProject": "confirmed-worker-workspace"}
+        api._call.return_value = scoped
+        assert (await client.get(path, params={"limit": 2})).is_success
+        read.assert_awaited_with("bob", "alice", "worker-b", grant_id="grant-1", cursor=None, limit=2,
+                                 runtime_project="confirmed-worker-workspace")
+        assert (await client.get(path, params={"runtimeProject": "other"})).status_code == 400
 
         api._call.side_effect = [binding, HTTPException(403, "FORBIDDEN")]
         denied = await client.get(path)

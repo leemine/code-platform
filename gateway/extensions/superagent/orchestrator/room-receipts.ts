@@ -58,7 +58,7 @@ export class RoomReceipts {
       kind: assist ? 'assist' : 'primary' }
     const stamp = key('worker-receipt-source', room.project, room.owner, source.sessionId, source.topicId, ticketId,
       operation.id, operation.assignmentId ?? '', report.at, report.summary)
-    return { brief, sessionId: source.sessionId, topicId: source.topicId, stamp, executor: this.store.boundExpert(ticket, assist ? operation : undefined) }
+    return { brief, sessionId: source.sessionId, runtimeProject: binding.runtimeProject, topicId: source.topicId, stamp, executor: this.store.boundExpert(ticket, assist ? operation : undefined) }
   }
 
   candidates(room: Room, params: Params) {
@@ -192,7 +192,7 @@ export class RoomReceipts {
     const expected = Id.optional().parse(params.expected_version)
     if (expected !== undefined && expected !== authorizationVersion) return this.reject('FORBIDDEN')
     return { sessionId: source.sessionId, owner: room.owner, projectId: room.project,
-      ticketId: receipt.ticketId, operationId: receipt.operationId, authorizationVersion }
+      ticketId: receipt.ticketId, operationId: receipt.operationId, authorizationVersion, runtimeProject: source.runtimeProject }
   }
 
   forgetMember(room: Room, viewer: string) {
