@@ -1,0 +1,25 @@
+.wm-page{max-width:1400px;margin:auto;padding:clamp(16px,3vw,40px);color:var(--text-default);font-size:14px}
+.wm-page h1{font-size:27px}.wm-page h2{font-size:18px}.wm-page h3{font-size:14px;margin:0 0 8px}.wm-page p,.wm-page small,.wm-page footer>span{color:var(--text-tertiary)}
+.wm-page small{display:block;margin-top:2px}.wm-heading,.wm-cardhead,.wm-selectors,.wm-months,.wm-page footer,.wm-segments{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.wm-heading,.wm-cardhead,.wm-page footer{justify-content:space-between}.wm-heading{margin-bottom:20px}.wm-heading div{min-width:0;flex:1;overflow-wrap:anywhere}.wm-heading p{margin:5px 0}
+.wm-page button,.wm-page input:not([type=checkbox]),.wm-page select{font:inherit;color:inherit;border:1px solid var(--border-neutral-l2);border-radius:7px;background:white;padding:7px 10px}
+.wm-page button{cursor:pointer}.wm-page button:hover{background:var(--bg-brand-soft)}.wm-page .wm-primary{background:var(--bg-brand);color:var(--text-onbrand);border-color:var(--bg-brand)}
+.wm-page .wm-primary:hover{background:var(--bg-brand-hover)}.wm-page button:disabled{opacity:.55;cursor:default}.wm-page button:focus-visible,.wm-page input:focus-visible,.wm-page select:focus-visible{outline:2px solid var(--bg-brand);outline-offset:2px}
+.wm-card,.wm-steps{border:1px solid var(--border-neutral-l1);background:white;border-radius:11px;margin-bottom:14px;padding:17px 20px}.wm-card h2{margin:0 0 12px}
+.wm-cardhead h2{margin:0}.wm-cardhead{margin-bottom:13px}.wm-selectors label{display:inline-flex;align-items:center;gap:7px}.wm-months{margin-top:14px}
+.wm-page button[aria-pressed=true]{color:var(--text-brand);background:var(--bg-brand-soft);border-color:var(--bg-brand-soft-2)}.wm-segments{gap:3px}.wm-segments button{border-color:transparent;padding:4px 8px}
+.wm-scroll{overflow-x:auto}.wm-page table{width:100%;border-collapse:collapse;min-width:520px}.wm-page th,.wm-page td{padding:10px;text-align:left;border-top:1px solid var(--border-neutral-l1);overflow-wrap:anywhere}
+.wm-page th{background:var(--bg-overlay-l1);color:var(--text-secondary);font-size:13px}.wm-page .wm-link{color:var(--text-brand);background:none;border:0;padding:4px 7px}
+.wm-state{padding:3px 7px;background:var(--bg-brand-soft);color:var(--text-brand);border-radius:5px}.wm-state.archived{background:#e4f2e8;color:#286249}
+.wm-page .wm-empty{text-align:center;color:var(--text-tertiary);padding:20px}.wm-steps,.wm-fields,.wm-options{display:grid;gap:12px}
+.wm-steps,.wm-options{grid-template-columns:repeat(3,minmax(0,1fr))}.wm-steps{list-style:none;padding:11px 16px}.wm-steps li{line-height:1.6;color:var(--text-tertiary)}.wm-steps span{margin-right:6px}.wm-steps [aria-current=step]{color:var(--text-brand);font-weight:600}
+.wm-page fieldset{border:0;padding:0;margin:0;min-width:0}.wm-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.wm-fields label{display:grid;gap:6px}.wm-fields input{width:100%}
+.wm-choice,.wm-person{min-width:0}.wm-choice{display:flex;align-items:flex-start;gap:9px;border:1px solid var(--border-neutral-l1);background:var(--bg-overlay-l1);padding:9px;border-radius:7px;cursor:pointer;overflow-wrap:anywhere}
+.wm-choice input{accent-color:var(--bg-brand);margin-top:4px}.wm-person select{margin-top:5px}.wm-skill+.wm-skill{margin-top:15px}.wm-page footer{padding:5px 0}.wm-page footer button+button{margin-left:7px}
+.wm-error{border-radius:7px;background:#fff4e8;color:#793f14;margin-bottom:12px;padding:9px 12px;overflow-wrap:anywhere}.wm-error button{margin-left:10px}.wm-account{font-size:13px;color:var(--text-secondary)}
+@media(max-width:800px){.wm-options{grid-template-columns:repeat(2,minmax(0,1fr))}.wm-fields{grid-template-columns:1fr}}
+@media(max-width:600px){.wm-options{grid-template-columns:1fr}.wm-steps{font-size:12px;gap:4px}.wm-page{padding:12px}.wm-card{padding:13px}.wm-heading h1{font-size:21px}}
+@media(max-width:880px){body.workbench-monthly .sidebar{flex-basis:164px;width:164px}}
+@media(max-width:660px){body.workbench-monthly .sidebar{flex:0 0 56px;width:56px}body.workbench-monthly .sidebar .brand-text,body.workbench-monthly .sidebar .nav-item span,body.workbench-monthly .sidebar .nav-item em,body.workbench-monthly .sidebar .tree-nav,body.workbench-monthly .sidebar .nav-sep,body.workbench-monthly .sidebar .user-chip div,body.workbench-monthly .sidebar .user-chip>.ico{display:none}body.workbench-monthly .user-chip{justify-content:center;padding:6px 0}body.workbench-monthly #topbar{padding:0 10px}.wm-account{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.wm-page .wm-fields input{min-width:0}}
+
+.wm-archive {overflow-wrap:anywhere}.wm-archive-body {white-space:pre-wrap}

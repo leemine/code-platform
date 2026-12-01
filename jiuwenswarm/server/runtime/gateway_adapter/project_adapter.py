@@ -1264,6 +1264,7 @@ class ProjectAdapter(GatewayAdapter):
     methods: frozenset[str] = frozenset(
         {
             ReqMethod.PROJECT_INFO.value,
+            ReqMethod.PROJECT_ROOM_CONFIGURATION.value,
             ReqMethod.PROJECT_PINNED_SESSIONS.value,
             ReqMethod.PROJECT_GET_SESSIONS.value,
             ReqMethod.PROJECT_GET_CRON_SESSIONS.value,
@@ -1300,6 +1301,16 @@ class ProjectAdapter(GatewayAdapter):
             except LifecycleError as exc:
                 return build_error_response(request, str(exc), code=exc.code)
 
+        if request.req_method == ReqMethod.PROJECT_ROOM_CONFIGURATION:
+            from jiuwenswarm.server.runtime.gateway_adapter.workbench_configuration import RoomEquipmentUnavailable, room_configuration
+            try:
+                return _ok_response(request, await room_configuration(request))
+            except RoomEquipmentUnavailable as exc:
+                return build_error_response(request, str(exc), code="ROOM_EQUIPMENT_UNAVAILABLE")
+            except FileNotFoundError:
+                return build_error_response(request, "Room revision missing", code="ROOM_REVISION_MISSING")
+            except (ValueError, KeyError, PermissionError):
+                return build_error_response(request, "Room configuration denied", code="ROOM_CONFIGURATION_DENIED")
         if method == ReqMethod.PROJECT_GIT_DISCARD_TURN_CHANGES:
             return await _run_threaded(
                 request, "project.git.discard_turn_changes",

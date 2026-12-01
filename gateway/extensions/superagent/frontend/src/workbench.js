@@ -43,6 +43,20 @@ __def('js/workbench-live.js', function (exports, __req) {
     },
   });
 
+  const deliveries = __req('js/workbench-deliverables.js').create({ api, refresh, toast });
+  const monthly = __req('js/workbench-monthly.js').create({ api, messageId, deliveries, openRoom(id) {
+    history.pushState(null, '', roomUrl(id));
+    selectProjectRoom(id, false);
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    void refresh();
+  } });
+
+  function displayAccount() {
+    if (state.route?.name === 'monthly') return monthly.actor() || '…';
+    if (sharedRoom()) return participantName(roomActor) || '…';
+    return '';
+  }
+
   function time(at) {
     return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   }
@@ -97,6 +111,7 @@ __def('js/workbench-live.js', function (exports, __req) {
     chat.messages = [];
     chat.loaded = false;
     chat.historyError = undefined;
+    chat.memberNames = undefined;
     chat.readSeq = 0;
     chat.latestSeq = 0;
     chat.unreadCount = 0;
@@ -104,7 +119,8 @@ __def('js/workbench-live.js', function (exports, __req) {
     roomDrafts.delete(chat.id);
     if (chat === roomChat) {
       projectRoom = undefined;
-      receipts.synchronizeRoom(null);
+      deliveries.close();
+    receipts.synchronizeRoom(null);
     }
   }
 
@@ -115,6 +131,7 @@ __def('js/workbench-live.js', function (exports, __req) {
     roomChat = newRoomChat(chat.id);
     projectRoom = undefined;
     projectList = [];
+    deliveries.close();
     receipts.synchronizeRoom(null);
     renderMessages();
     emit();
@@ -234,6 +251,22 @@ __def('js/workbench-live.js', function (exports, __req) {
       }
     } finally {
       chat.reading = false;
+    }
+  }
+
+  function participantName(id) {
+    return roomChat?.memberNames?.get(id) || id;
+  }
+
+  async function readRoomNames(chat, room) {
+    if (!room.month || chat.memberNames) return;
+    try {
+      const setup = await api('projects?view=setup', undefined, room.actor);
+      if (roomChat !== chat || chat.denied || setup.actor !== room.actor) return;
+      chat.memberNames = new Map(setup.members.map(member => [member.id, member.name]));
+      chat.memberNames.set(setup.actor, setup.actorName || setup.actor);
+    } catch (error) {
+      if ([401, 403].includes(error.status)) throw error;
     }
   }
 
@@ -368,6 +401,7 @@ __def('js/workbench-live.js', function (exports, __req) {
   }
 
   async function refresh() {
+    if (state.route?.name === 'monthly') return monthly.refresh();
     if (polling) return;
     polling = true;
     const chat = roomChat;
@@ -381,7 +415,7 @@ __def('js/workbench-live.js', function (exports, __req) {
           throw error;
         }) : null,
       ]);
-      if (chat !== roomChat) return;
+      if (chat !== roomChat || state.route?.name === 'monthly') return;
       let historyChanged = false;
       if (chat && nextRoom) {
         if (roomActor && roomActor !== nextRoom.actor) {
@@ -389,6 +423,12 @@ __def('js/workbench-live.js', function (exports, __req) {
           return;
         }
         roomActor = nextRoom.actor;
+        if (nextRoom.month && !chat.monthlyGuideHandled) {
+          state.ui.guideOpen = false;
+          chat.monthlyGuideHandled = true;
+        }
+        await readRoomNames(chat, nextRoom);
+        if (chat !== roomChat) return;
         historyChanged = await refreshRoomHistory(chat);
         if (chat !== roomChat) return;
       } else if (chat && !chat.denied) {
@@ -399,6 +439,7 @@ __def('js/workbench-live.js', function (exports, __req) {
       const projectChanged = combined !== roomRevision;
       projectList = chat?.authorityLost ? [] : nextList;
       projectRoom = chat?.denied ? null : nextRoom;
+      deliveries.sync(projectRoom);
       receipts.synchronizeRoom(sharedRoom() && state.ui.tab === 'chat' ? projectRoom : null);
       roomRevision = combined;
       const nextCatalog = JSON.stringify(directory);
@@ -584,7 +625,7 @@ __def('js/workbench-live.js', function (exports, __req) {
   function renderMessages() {
     state.messages[project] = roomChat
       ? roomChat.messages.map(item => ({ id: item.id, type: 'human', roomSeq: item.seq, mentions: item.mentions ?? [],
-        livePerson: { name: item.actor, short: item.actor.slice(0, 2), color: '#506888',
+        livePerson: { name: participantName(item.actor), short: participantName(item.actor).slice(0, 2), color: '#506888',
           role: item.actor === projectRoom.owner ? '负责人'
             : projectRoom.members.some(member => member.id === item.actor && member.role === 'decider') ? '裁定人' : '成员' },
         text: item.text, time: time(item.at), at: item.at }))
@@ -679,7 +720,7 @@ __def('js/workbench-live.js', function (exports, __req) {
     const recipients = roomAccounts();
     const selected = roomDraft(roomChat.id).mentions;
     return recipients.map(id => `<button data-wb="mention-room-member" data-id="${esc(id)}"
-      aria-pressed="${selected.includes(id)}"><span>${esc(id)}</span></button>`).join('')
+      aria-pressed="${selected.includes(id)}"><span>${esc(participantName(id))}</span></button>`).join('')
       || '<div class="mp-foot">没有可提醒的成员</div>';
   }
 
@@ -707,7 +748,7 @@ __def('js/workbench-live.js', function (exports, __req) {
     const unread = roomChat.unreadCount;
     return `${roomDispatchStatus()}${selected.length ? `<div class="quick-row" aria-label="提及的成员">
       ${selected.map(id => `<button class="q" data-wb="remove-room-mention" data-id="${esc(id)}"
-        aria-label="移除对 ${esc(id)} 的提醒">@${esc(id)} ×</button>`).join('')}</div>` : ''}
+        aria-label="移除对 ${esc(participantName(id))} 的提醒">@${esc(participantName(id))} ×</button>`).join('')}</div>` : ''}
       ${unread ? `<div class="quick-row"><button class="q" data-wb="room-latest" data-testid="workbench-room-unread">
         ${esc(unread)} 条未读${roomChat.unreadMentions ? ` · ${esc(roomChat.unreadMentions)} 条提及我` : ''}</button></div>` : ''}
       ${roomChat.sendError && draft.pending ? `<div class="quick-row"><span role="status">上一条群消息尚未确认。</span>
@@ -720,7 +761,7 @@ __def('js/workbench-live.js', function (exports, __req) {
 
   function roomMessageMentions(item) {
     return item.mentions?.length ? `<div aria-label="提及的成员" class="quick-row" style="margin:4px 0 0">
-      ${item.mentions.map(id => `<span class="role-tag ${id === projectRoom?.actor ? 'me' : ''}">@${esc(id)}</span>`).join('')}</div>` : '';
+      ${item.mentions.map(id => `<span class="role-tag ${id === projectRoom?.actor ? 'me' : ''}">@${esc(participantName(id))}</span>`).join('')}</div>` : '';
   }
 
   function captureComposer(input) {
@@ -811,7 +852,7 @@ __def('js/workbench-live.js', function (exports, __req) {
         ? `<option value="${esc(selectedProjectRoom)}" selected disabled>指定协作室</option>` : ''}
     </select></label>`;
     const body = room ? roomControls(room)
-      : roomChat ? '' : `<button class="q" data-wb="create-room">创建联合贷协作室</button>${groupControls()}`;
+      : roomChat ? '' : `<button class="q" data-wb="versions">版本协作室</button>${groupControls()}`;
     return `<div class="quick-row" data-testid="workbench-room-controls" style="flex-wrap:wrap;max-height:220px;overflow:auto;padding:5px 14px">${selection}${body}</div>`;
   }
 
@@ -822,25 +863,70 @@ __def('js/workbench-live.js', function (exports, __req) {
     const memberForm = owner ? `<input id="workbench-room-member" aria-label="已授权账号 ID" placeholder="已授权账号 ID" maxlength="160">
       <select id="workbench-room-role" aria-label="房间角色"><option value="member">成员</option><option value="decider">裁定人</option></select>
       <button class="q" data-wb="add-room-member">保存成员</button>` : '';
-    const roster = room.members.map(member => `<span>${esc(member.id)} · ${member.role === 'decider' ? '裁定人' : '成员'}</span>${owner ?
-      `<button class="q" data-wb="revoke-room-member" data-id="${esc(member.id)}" aria-label="撤销 ${esc(member.id)}">撤销</button>` : ''}`).join('');
-    const ruling = room.decision ? `<span>已裁定 · ${decision} · ${esc(room.decision.by)}</span>`
+    const roster = room.members.map(member => `<span>${esc(participantName(member.id))} · ${member.role === 'decider' ? '裁定人' : '成员'}</span>${owner ?
+      `<button class="q" data-wb="revoke-room-member" data-id="${esc(member.id)}" aria-label="撤销 ${esc(participantName(member.id))}">撤销</button>` : ''}`).join('');
+    const ruling = room.decision ? `<span>已裁定 · ${decision} · ${esc(participantName(room.decision.by))}</span>`
       : canDecide ? '<button class="q" data-wb="room-decision" data-id="partial_notice">裁定每笔通知</button><button class="q" data-wb="room-decision" data-id="final_notice_only">裁定完成后通知</button>' : '';
-    const split = room.decision && owner && !room.tickets.length ? '<button class="q" data-wb="split">提交四张工单</button>' : '';
+    const pm = room.pm;
+    const pmAvailable = room.configuration ? room.configuration.experts.some(e => e.id === 'w-pm' && e.skills.includes('aet-req-analysis')) : catalog?.experts.some(expert => expert.id === 'w-pm' && expert.executable);
+    let pmControls = room.pmQuestion ? `<p style="white-space:pre-line">产品经理提问 · ${esc(room.pmQuestion)}</p>` : '';
+    if (room.pmRequest && !pm) {
+      pmControls += '<p>点名产品经理 · ' + esc(participantName(room.pmRequest.actor)) + ' · ' + esc(room.pmRequest.text) + '</p>';
+    } else if (!owner && pmAvailable && !room.pmStarted && !room.tickets.length && room.configuration) {
+      pmControls += '<button class="q" data-wb="pm-request">@中文产品决策专家 · 请求澄清</button>';
+    }
+    if (owner && (pm || (!room.tickets.length && pmAvailable))) {
+      if (!pm) {
+        pmControls += '<button class="q" data-wb="pm-start">' + (room.pmRequest ? '授权产品经理处理这条请求' : '将输入框中的需求交给中文产品决策专家') + '</button>';
+      } else {
+        const states = { pending: '分析中', blocked: '等待澄清', ready: '拆单草案', invalid: '草案格式需修订',
+          failed: '执行失败', stopped: '已停止', uncertain: '执行状态待核实' };
+        const items = pm.plan?.items ?? [];
+        const plan = items.map(item => `<li><b>${esc(item.code)} · ${esc(item.title)}</b>
+          · ${esc(catalog?.experts.find(expert => expert.id === item.expertId)?.name ?? item.expertId)}
+          <div>${esc(item.deliverable)}</div><div>验收 · ${item.acceptance.map(esc).join('；')}</div>
+          ${item.dependsOn.length ? `<div>依赖 · ${item.dependsOn.map(esc).join('、')}</div>` : ''}</li>`).join('');
+        const follow = !room.tickets.length && ['ready', 'blocked', 'invalid', 'failed'].includes(pm.state)
+          ? '<button class="q" data-wb="pm-followup">将答复交给产品经理</button>' : '';
+        const confirm = !room.tickets.length && pm.state === 'ready' && pm.decisionCurrent && items.length
+          ? `<button class="q" data-wb="split" data-version="${esc(pm.version)}">确认草案并创建 ${items.length} 张工单</button>` : '';
+        pmControls = `<div style="width:100%"><b>中文产品决策专家 · ${esc(states[pm.state] ?? pm.state)}</b>
+          <div><small>PM 工单　${esc(pm.ticketId || '')}${pm.requestedBy ? ' · 请求人 ' + esc(participantName(pm.requestedBy)) : ''}</small></div>
+          ${pm.version ? `<div><small>草案版本　${esc(pm.version)}</small></div>` : ''}
+          ${pm.question ? `<p style="white-space:pre-line">${esc(pm.question)}</p>` : ''}
+          ${plan ? `<details${room.tickets.length ? '' : ' open'}><summary>查看 ${items.length} 项拆单依据</summary><ol>${plan}</ol></details>` : pm.summary ? `<p>${esc(pm.summary)}</p>` : ''}${follow}${confirm}</div>`;
+      }
+    }
+    const split = room.decision && owner && !(room.configuration && pmAvailable) && !pm && !room.tickets.length
+      ? '<button class="q" data-wb="split">提交四张工单</button>' : '';
     const tickets = room.tickets.map(item => {
       const label = item.accepted ? '已验收' : item.report?.state === 'ready' ? '待验收'
         : !item.eligible ? '等待前置工单验收' : '已交付派工';
+      if (item.deliveryKind) {
+        const status = item.accepted ? '已验收' : item.conflicts?.length ? '验收存在冲突' : item.artifactVersion ? '待审阅' :
+          item.report ? '等待有效交付版本' : label;
+        const show = item.artifactVersion ? `<button class="q" data-wb="preview-deliverable" data-id="${esc(item.ticketId)}" data-version="${esc(item.artifactVersion)}">查看${deliveries.names[item.deliveryKind]}</button>` : '';
+        const session = item.sessionId ? `<a class="q" target="_top" href="/chat/${encodeURIComponent(item.sessionId)}?application=superagent">打开 ${esc(item.title.split(' · ')[0])} 执行会话</a>` : '';
+        return `<div style="padding:4px">${esc(item.title)} · ${status} ${show} ${session}</div>`;
+      }
       const result = item.report || item.accepted;
       const accept = canDecide && item.report?.state === 'ready' && !item.accepted
         ? `<button class="q" data-wb="accept" data-id="${esc(item.ticketId)}" data-version="${esc(item.report.at)}">确认此版本</button>` : '';
       const inspect = result ? `<details><summary>${esc(item.title)} · ${label}</summary>
         <p style="white-space:pre-wrap">${esc(item.accepted?.summary ?? item.report.summary)}</p>
         <small>${esc(item.ticketId)} · ${esc(item.accepted?.version ?? item.report.at)}</small>
-        ${item.title.startsWith('WB-102') ? `<a href="${esc(prototypeUrl())}" target="_blank" rel="noopener">打开回调复演</a>` : ''}
+        ${(item.expertId === 'w-proto' || (!item.expertId && !room.pmPlanVersion && item.title.startsWith('WB-102'))) ? `<a href="${esc(prototypeUrl())}" target="_blank" rel="noopener">打开内置回调演示</a>` : ''}
         ${accept}</details>` : `<span>${esc(item.title)} · ${label}</span>`;
       return `<div style="padding:4px">${inspect}</div>`;
     }).join('');
-    return `${memberForm}${roster}${ruling}${split}${receipts.toolbar()}
+    const config = room.configuration;
+    const details = config ? `<details data-testid="loan-room-configuration">
+      <summary>协作室配置 · ${esc(room.month)} · ${room.members.length + 1} 位成员 · ${config.experts.length} 位专家</summary>
+      <p>房主　${esc(participantName(room.owner))}</p><p>配置版本　${esc(room.configurationVersion)}</p>
+      <p>专家与技能　${config.experts.map(item => esc(item.name || item.id) + ' ' + item.skills.map(esc).join('、')).join(' / ')}</p>
+      <p>业务资产　${config.assets.map(item => [item.title || item.assetId, item.revisionId, item.sectionId].map(esc).join(' / ')).join('、')}</p>
+      <button class="q" data-wb="versions">返回版本协作室</button></details>` : '';
+    return `${details}${memberForm}${roster}${pmControls}${ruling}${split}${receipts.toolbar()}
       ${room.archived ? `<a class="q" href="${esc(roomUrl(room.id))}">已归档 · ${esc(room.archived.by)}</a>` : ''}
       ${tickets ? `<div style="width:100%">${tickets}</div>` : ''}`;
   }
@@ -873,6 +959,7 @@ __def('js/workbench-live.js', function (exports, __req) {
     selectedProjectRoom = id;
     roomChat = id ? newRoomChat(id) : undefined;
     projectRoom = undefined;
+    deliveries.close();
     receipts.synchronizeRoom(null);
     if (updateUrl) {
       const url = new URL(location.href);
@@ -923,10 +1010,8 @@ __def('js/workbench-live.js', function (exports, __req) {
       const value = document.getElementById('composerInput')?.value;
       if (!value?.trim()) { toast('请先输入要交给 Team 的任务。', 'warn'); return; }
       await send(project, value, { delivery: wb === 'team' ? 'coordinated' : 'group' });
-    } else if (wb === 'create-room') {
-      await mutate('projects', { id: messageId(), title: '联合贷放款回调' }, item => {
-        selectProjectRoom(item.id);
-      });
+    } else if (wb === 'versions') {
+      location.hash = '#/loan/versions';
     } else if (wb === 'reload-group') {
       await loadGroup(selectedThread);
       emit();
@@ -978,8 +1063,33 @@ __def('js/workbench-live.js', function (exports, __req) {
         await mutate(base + 'members', { id }, undefined, roomActor);
       } else if (wb === 'room-decision') {
         await mutate(base + 'decide', { choice: id }, undefined, roomActor);
+      } else if (wb === 'pm-start' || wb === 'pm-followup' || wb === 'pm-request') {
+        const input = document.getElementById('composerInput');
+        const chat = roomChat;
+        const actor = roomActor;
+        if (!input || input.dataset.workbenchRoom !== chat.id || input.dataset.workbenchActor !== actor) return;
+        const draft = roomDraft(chat.id);
+        const request = wb === 'pm-start' && projectRoom.pmRequest;
+        const text = request?.text || input.value.trim() || (wb === 'pm-followup' && projectRoom.decision
+          ? '请根据协作室的正式裁定完成需求拆解。' : '');
+        if (!text) { toast('请先在消息输入框填写需求或澄清答复。', 'warn'); return; }
+        if (draft.mentions.length) { toast('此操作仅发送给产品经理，请先移除其他提及。', 'warn'); return; }
+        const key = JSON.stringify([wb, text]);
+        if (draft.pmCommand?.key !== key) draft.pmCommand = { key, id: messageId() };
+        const original = input.value;
+        await mutate(base + wb, { id: draft.pmCommand.id, text, ...(request && { requestId: request.id }) }, () => {
+          if (!request && chat === roomChat && actor === roomActor && input.value === original) {
+            input.value = '';
+            draft.text = '';
+          }
+          delete draft.pmCommand;
+        }, actor);
       } else if (wb === 'split') {
-        await mutate(base + 'split', {}, undefined, roomActor);
+        await mutate(base + 'split', version ? { pmVersion: version } : {}, undefined, roomActor);
+      } else if (wb === 'preview-deliverable') {
+        const item = projectRoom.tickets.find(t => t.ticketId === id && t.artifactVersion === version);
+        if (item) await deliveries.open(projectRoom, item, base, projectRoom.owner === roomActor ||
+          projectRoom.members.some(m => m.id === roomActor && m.role === 'decider'));
       } else if (wb === 'accept') {
         await mutate(base + 'accept', { ticketId: id, version }, undefined, roomActor);
       }
@@ -1107,7 +1217,7 @@ __def('js/workbench-live.js', function (exports, __req) {
     }
   }
 
-  Object.assign(exports, { install, refresh, decide, modal, unavailable, project, attachments,
+  Object.assign(exports, { monthly, displayAccount, install, refresh, decide, modal, unavailable, project, attachments,
     roomBar, sendLabel, sharedRoom, roomViewAttribute, roomTitle, roomComposer, roomEmpty, historyControls,
     roomMentionChoices, roomComposerStatus, roomMessageAttribute, roomMessageMentions,
     captureComposer, restoreComposer, captureRoomView, restoreRoomView,

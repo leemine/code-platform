@@ -1,0 +1,7 @@
+.wb-delivery {width:min(42rem,90vw);max-height:80vh;overflow:auto;padding:1.5rem;border:1px solid var(--line,#d6dce2);border-radius:12px;color:inherit;background:var(--panel,#fff)}
+.wb-delivery::backdrop {background:rgba(25,34,45,.38)}
+.wb-delivery header {display:flex;align-items:center;justify-content:space-between;gap:1rem}
+.wb-delivery p {white-space:pre-wrap;line-height:1.6}
+.wb-delivery small {display:block;overflow-wrap:anywhere}
+.wb-delivery footer {margin-top:1rem;border-top:1px solid var(--line,#d6dce2);padding-top:.75rem}
+.wb-delivery button {cursor:pointer;margin:.35rem 0}

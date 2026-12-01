@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -779,5 +779,209 @@ test('same actor routes within a room and shares one independent summary without
   } finally {
     await side.close();
     await rm(home,{recursive:true,force:true});
+  }
+});
+
+test('a confirmed PM report creates the actual room tickets from its versioned dependency graph', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'room-pm-'));
+  const db = join(home, 'state.sqlite');
+  let side = await open(db, ['alice', 'bob'], 'loan');
+  const c = (method, params) => side.call(method, params);
+  try {
+    const room = await c('workbench_room_create', { owner: 'alice', operation_id: 'one', title: 'Joint loan', project: 'loan' });
+    const actor = { owner: 'alice', room_id: room.id };
+    const decider = { owner: 'bob', room_id: room.id };
+    await c('workbench_room_members', { ...actor, member: { id: 'bob', role: 'decider' } });
+    const pm = { ...actor, operation_id: 'pm-one', text: 'Design the exception for pending settlement',
+      execution: { mode: 'single', expert: { ...profile('w-pm').expert, template: 'product-decision-expert' } } };
+    const callPM = () => c('workbench_room_pm_start', pm);
+    const read = () => c('workbench_room_pm_plan', actor);
+    assert.equal((await read()).state, 'not_started');
+    const first = await callPM();
+    assert.equal((await callPM()).ticketId, first.ticketId);
+    await assert.rejects(c('workbench_room_pm_start', { ...pm, text: 'changed' }), /CONFLICT/);
+    await assert.rejects(c('workbench_room_pm_plan', decider), /FORBIDDEN/);
+    const pmStart = await c('claim', { kind: 'worker' });
+    assert.equal(pmStart.execution.expert.template, 'product-decision-expert');
+    await c('bound', { operation_id: pmStart.id, session_id: 'pm-worker', project_dir: home, project_scope: 'loan' });
+    const firstItem = { code: 'WB-701', title: 'Investigate partial callbacks', expertId: 'w-usecase',
+      deliverable: 'Accepted use cases', acceptance: ['Document the duplicate callback'], dependsOn: [] };
+    const secondItem = { code: 'WB-705', title: 'Sketch the pending view', expertId: 'w-proto',
+      deliverable: 'Screen specification', acceptance: ['Show the actual settled amount'], dependsOn: ['WB-701'] };
+    const summary = JSON.stringify({ items: [secondItem, firstItem] });
+    await c('report', { operation_id: pmStart.id, report: { state: 'ready', summary } });
+    const draft = await read();
+    assert.equal(draft.state, 'ready');
+    assert.equal(draft.decisionCurrent, false);
+    await c('workbench_room_decide', { ...decider, choice: 'partial_notice' });
+    const executions = Object.fromEntries([firstItem, secondItem].map(item => [item.expertId, profile(item.expertId)]));
+    const evidence = { citation: { useCaseId: 'UC-LCP-037' }, content: 'Synthetic callback receipts' };
+    const apply = version => c('workbench_room_split', { ...actor, pm_version: version, executions, evidence });
+    await assert.rejects(apply(draft.version), /STALE_INTERACTION/);
+    await assert.rejects(c('workbench_room_split', { ...actor, drafts: [] }), /CONFLICT/);
+    const follow = { ...actor, operation_id: 'answer', text: 'Incorporate the decision and finalize the plan' };
+    await c('workbench_room_pm_followup', follow);
+    const pending = await read();
+    assert.equal(pending.state, 'pending');
+    assert.equal(pending.ticketId, first.ticketId);
+    const resume = await c('claim', { kind: 'worker' });
+    assert.equal(resume.kind, 'start');
+    assert.equal(resume.session_id, 'pm-worker');
+    await c('started_with_inputs', { operation_id: resume.id });
+    const delivery = await c('claim', { kind: 'worker' });
+    assert.equal(delivery.kind, 'deliver');
+    assert.equal(delivery.session_id, 'pm-worker');
+    assert.ok(delivery.inputs.some(input => input.text.includes('partial_notice')));
+    await c('delivered', { operation_id: delivery.id });
+    await c('report', { operation_id: delivery.id, report: { state: 'ready', summary } });
+    const final = await read();
+    assert.equal(final.state, 'ready');
+    assert.equal(final.decisionCurrent, true);
+    assert.notEqual(final.version, draft.version);
+    await assert.rejects(apply(draft.version), /STALE_INTERACTION/);
+    await side.close();
+    side = await open(db, ['alice', 'bob'], 'loan');
+    assert.equal((await read()).version, final.version);
+    const tickets = await apply(final.version);
+    assert.deepEqual(tickets.map(t => t.title), ['WB-701 · Investigate partial callbacks', 'WB-705 · Sketch the pending view']);
+    assert.deepEqual(tickets[1].dependencies, [tickets[0].ticketId]);
+    assert.deepEqual(await apply(final.version), tickets);
+    await assert.rejects(apply(draft.version), /CONFLICT/);
+    const child = await c('claim', { kind: 'worker' });
+    assert.equal(child.ticketId, tickets[0].ticketId);
+    assert.ok(child.original.includes(firstItem.acceptance[0]));
+    const source = JSON.parse(child.reference);
+    assert.equal(source.sourceTicketId, first.ticketId);
+    assert.equal(source.version, final.version);
+    assert.equal(source.facts, evidence.content);
+    assert.deepEqual(source.workItem, firstItem);
+    assert.deepEqual(tickets.map(t => t.expertId), ['w-usecase', 'w-proto']);
+    assert.equal(await c('claim', { kind: 'worker' }), null);
+    async function finish(work) {
+      await c('bound', { operation_id: work.id, session_id: 'session-' + work.ticketId, project_dir: home, project_scope: 'loan' });
+      await c('report', { operation_id: work.id, report: { state: 'ready', summary: 'Delivered ' + work.ticketId } });
+      const { report } = (await c('workbench_room', actor)).tickets.find(row => row.ticketId === work.ticketId);
+      await c('workbench_room_accept', { ...decider, ticket_id: work.ticketId, version: report.at });
+    }
+    await finish(child);
+    await finish(await c('claim', { kind: 'worker' }));
+    const [archive] = await c('workbench_room_archives', decider);
+    assert.deepEqual(archive.sections.map(row => row.pmPlanVersion), [final.version, final.version]);
+    await c('workbench_message', { owner: 'alice', operation_id: 'private-next', text: 'Another question',
+      topic_id: first.topicId, is_follow: true });
+    await side.close();
+    side = await open(db, ['alice', 'bob'], 'loan');
+    const adopted = await read();
+    assert.equal(adopted.adoptedBy, 'alice');
+    assert.equal(adopted.decision.by, 'bob');
+    assert.deepEqual(adopted.plan.items, [firstItem, secondItem]);
+    assert.equal(adopted.version, final.version);
+  } finally {
+    await side.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('PM clarification is shared without the private report and invalid or unrelated reports cannot open tickets', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'room-pm-questions-'));
+  const side = await open(join(home, 'state.sqlite'), ['alice', 'bob'], 'loan');
+  const c = side.call;
+  try {
+    const room = await c('workbench_room_create', { owner: 'alice', operation_id: 'two', title: 'Loan', project: 'loan' });
+    const owner = { owner: 'alice', room_id: room.id };
+    await c('workbench_room_members', { ...owner, member: { id: 'bob', role: 'decider' } });
+    const pm = { ...owner, operation_id: 'ask', text: 'Review disputed notice policy',
+      execution: { mode: 'single', expert: { ...profile('w-pm').expert, template: 'product-decision-expert' } } };
+    const opened = await c('workbench_room_pm_start', pm);
+    const claim = () => c('claim', { kind: 'worker' });
+    const work = await claim();
+    await c('bound', { operation_id: work.id, session_id: 'pm-two', project_dir: home, project_scope: 'loan' });
+    const question = 'Should the first settlement send a notification?';
+    await c('report', { operation_id: work.id, report: { state: 'blocked', summary: 'Private analysis', question } });
+    const view = await c('workbench_room', { ...owner, owner: 'bob' });
+    assert.equal(view.pmQuestion, question);
+    assert.equal(view.pm, undefined);
+    assert.equal(JSON.stringify(view).includes('Private analysis'), false);
+    assert.equal((await c('workbench_room', owner)).pm.state, 'blocked');
+    await c('workbench_room_decide', { ...owner, owner: 'bob', choice: 'partial_notice' });
+    const answer = { ...owner, operation_id: 'follow', text: 'Proceed' };
+    await c('workbench_room_pm_followup', answer);
+    await c('workbench_room_pm_followup', answer);
+    const delivery = await claim();
+    assert.equal(delivery.kind, 'deliver');
+    await c('delivered', { operation_id: delivery.id });
+    const item = { code: 'WB-701', title: 'Scenario', expertId: 'w-usecase', deliverable: 'Cases',
+      acceptance: ['Assert notices'], dependsOn: ['WB-701'] };
+    await c('report', { operation_id: delivery.id, report: { state: 'ready', summary: JSON.stringify({ items: [item] }) } });
+    const invalid = await c('workbench_room_pm_plan', owner);
+    assert.equal(invalid.state, 'invalid');
+    assert.equal(invalid.plan, undefined);
+    const executions = { 'w-usecase': profile('w-usecase') };
+    await assert.rejects(c('workbench_room_split', { ...owner, pm_version: invalid.version, executions }), /STALE_INTERACTION/);
+    await assert.rejects(c('workbench_room_split', { ...owner, pm_version: invalid.version, executions,
+      drafts: [{ title: 'Injected', text: 'Unconfirmed', execution: profile('w-proto') }] }), /CONFLICT/);
+    assert.deepEqual((await c('workbench_room', owner)).tickets, []);
+    const repair = { ...owner, operation_id: 'repair', text: 'Remove the circular dependency' };
+    await c('workbench_room_pm_followup', repair);
+    const resume = await claim();
+    await c('started_with_inputs', { operation_id: resume.id });
+    const corrected = await claim();
+    await c('delivered', { operation_id: corrected.id });
+    const validSummary = JSON.stringify({ items: [{ ...item, dependsOn: [] }] });
+    await c('report', { operation_id: corrected.id, report: { state: 'ready', summary: validSummary } });
+    const valid = await c('workbench_room_pm_plan', owner);
+    assert.equal(valid.state, 'ready');
+    await assert.rejects(c('workbench_room_split', { ...owner, pm_version: valid.version,
+      executions: { 'w-usecase': profile('w-review') } }), /BAD_REQUEST/);
+    await c('workbench_message', { owner: 'alice', operation_id: 'out-of-band', text: 'An independent question',
+      topic_id: opened.topicId, is_follow: true });
+    const pending = await c('workbench_room_pm_plan', owner);
+    assert.equal(pending.state, 'pending');
+    await assert.rejects(c('workbench_room_split', { ...owner, pm_version: valid.version, executions }), /STALE_INTERACTION/);
+  } finally {
+    await side.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('monthly member nomination is public, owner authorized, idempotent and bound to the original PM ticket', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'room-monthly-plan-'));
+  const side = await open(join(home, 'state.sqlite'), ['alice', 'bob', 'chen'], 'loan');
+  const c = side.call;
+  try {
+    const pm = { id: 'w-pm', name: '中文产品决策专家', template: 'product-decision-expert',
+      profileVersion: 'product-decision-expert@1.0.0', instructions: 'Clarify first.', skills: ['aet-req-analysis'], builtinSkills: [] };
+    const configuration = { experts: [pm], assets: [], members: [{ id: 'bob', role: 'member' }, { id: 'chen', role: 'decider' }] };
+    const create = { owner: 'alice', project_scope: 'loan', operation_id: randomUUID(), month: '2027-01',
+      productLineId: 'pl-credit', title: 'Loan demo', configuration };
+    const { room } = await c('workbench_room_reserve', create);
+    const actor = { owner: 'alice', project_scope: 'loan', room_id: room.id };
+    const peer = { ...actor, owner: 'bob' };
+    await c('workbench_room_apply', { ...actor, operation_id: create.operation_id, receipt: { roomId: room.id,
+      ownerId: 'alice', projectId: 'loan', configurationVersion: room.configurationVersion, environmentId: 'env', digest: 'digest' } });
+    const nomination = { ...peer, operation_id: randomUUID(), text: '请确认重复回调要不要通知。' };
+    const req = await c('workbench_room_pm_request', nomination);
+    assert.deepEqual(await c('workbench_room_pm_request', nomination), req);
+    assert.equal((await c('workbench_room_history', peer)).messages.length, 1);
+    assert.equal(await c('claim', { kind: 'worker' }), null);
+    const start = { ...actor, operation_id: randomUUID(), configuration_version: room.configurationVersion,
+      text: req.text, request_id: req.id, execution: { mode: 'single', expert: {
+        id: pm.id, template: pm.template, version: pm.profileVersion, instructions: pm.instructions, skills: pm.skills } } };
+    await assert.rejects(c('workbench_room_pm_start', { ...start, owner: 'bob' }), /FORBIDDEN/);
+    await assert.rejects(c('workbench_room_pm_start', { ...start, text: 'unrelated' }), /CONFLICT/);
+    const ticket = await c('workbench_room_pm_start', start);
+    assert.equal((await c('workbench_room_pm_start', start)).ticketId, ticket.ticketId);
+    assert.equal(ticket.sourceMessageId, req.id);
+    assert.equal(ticket.requestedBy, 'bob');
+    const work = await c('claim', { kind: 'worker' });
+    assert.equal(work.owner, 'alice');
+    assert.equal(work.ticketId, ticket.ticketId);
+    assert.equal(work.monthlyRoomId, room.id);
+    await assert.rejects(c('workbench_room_reserve', { ...create, room_id: room.id, operation_id: randomUUID(),
+      expected_version: room.configurationVersion }), /CONFLICT/);
+    assert.equal((await c('workbench_room', peer)).pm, undefined);
+  } finally {
+    await side.close();
+    await rm(home, { recursive: true, force: true });
   }
 });
