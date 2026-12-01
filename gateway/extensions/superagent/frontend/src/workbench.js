@@ -886,8 +886,9 @@ __def('js/workbench-live.js', function (exports, __req) {
           · ${esc(catalog?.experts.find(expert => expert.id === item.expertId)?.name ?? item.expertId)}
           <div>${esc(item.deliverable)}</div><div>验收 · ${item.acceptance.map(esc).join('；')}</div>
           ${item.dependsOn.length ? `<div>依赖 · ${item.dependsOn.map(esc).join('、')}</div>` : ''}</li>`).join('');
-        const follow = !room.tickets.length && ['ready', 'blocked', 'invalid', 'failed'].includes(pm.state)
-          ? '<button class="q" data-wb="pm-followup">将答复交给产品经理</button>' : '';
+        const verifyStart = pm.state === 'uncertain' && pm.failedStartCandidate;
+        const follow = !room.tickets.length && (verifyStart || ['ready', 'blocked', 'invalid', 'failed'].includes(pm.state))
+          ? '<button class="q" data-wb="pm-followup">' + (verifyStart ? '核对失败记录并续办原工单' : '将答复交给产品经理') + '</button>' : '';
         const confirm = !room.tickets.length && pm.state === 'ready' && pm.decisionCurrent && items.length
           ? `<button class="q" data-wb="split" data-version="${esc(pm.version)}">确认草案并创建 ${items.length} 张工单</button>` : '';
         pmControls = `<div style="width:100%"><b>中文产品决策专家 · ${esc(states[pm.state] ?? pm.state)}</b>

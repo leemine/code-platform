@@ -106,3 +106,28 @@ async def verify_ticket_runtime(plugin, operation: dict) -> None:
     if not data or data["room"]["id"] != operation["monthlyRoomId"]:
         raise HTTPException(409, "ROOM_RUNTIME_BINDING_CHANGED")
     await verify_room_runtime(plugin, owner, data["room"], data["receipt"])
+
+
+async def confirm_failed_pm_start(plugin, owner: str, room_id: str, pm: dict) -> dict:
+    """Trust only the assigned account Worker and the current room revision."""
+    data = await plugin.service.sidecar.call("workbench_room_runtime", {
+        "owner": owner, "project_scope": plugin.settings["project_id"], "room_id": room_id,
+    })
+    room, receipt = data["room"], data["receipt"]
+    principal, environments, row = await _ensure(plugin, owner, room)
+    proof = {"operation": pm["failedStartCandidate"], "session": pm["sessionId"]}
+    # Workspace data persists across a verified Worker rotation.
+    if row["environment_id"] != receipt["environmentId"] or room["configurationVersion"] != receipt["configurationVersion"]:
+        raise HTTPException(409, "ROOM_RUNTIME_BINDING_CHANGED")
+    ok, result = await fetch_agent_unary(
+        agent_client=plugin.executor.client, req_method=ReqMethod.PROJECT_ROOM_CONFIGURATION,
+        params={**receipt, "epoch": row["epoch"], "action": "read", "inspectFailedStart": proof},
+        session_id=None, user_id=owner, channel_id=CHANNEL, label="workbench-pm-start-check", timeout_seconds=30,
+    )
+    if not ok or result.get("digest") != receipt["digest"] or result.get("failedStart") != proof:
+        raise HTTPException(409, "EXECUTION_UNCERTAIN")
+    identity = await principal.check()
+    current = await asyncio.to_thread(environments.store.get, identity)
+    if current.get("state") != "ALLOCATED" or any(current.get(k) != row[k] for k in ("epoch", "instance_id", "environment_id")):
+        raise HTTPException(409, "ROOM_RUNTIME_BINDING_CHANGED")
+    return proof

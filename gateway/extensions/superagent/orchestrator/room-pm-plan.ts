@@ -18,7 +18,7 @@ const Single = z.object({ mode: z.literal('single'), expert: z.object({ id: Id }
 type Params = Record<string, unknown>
 type Binding = { ticketId: string, topicId: string, triggerId: string, decisionAt?: string, sourceMessageId?: string, requestedBy?: string }
 interface PmView {
-  state: string, ticketId?: string, topicId?: string, sessionId?: string, version?: string,
+  state: string, failedStartCandidate?: string, ticketId?: string, topicId?: string, sessionId?: string, version?: string,
   decisionCurrent?: boolean, sourceMessageId?: string, requestedBy?: string, reportAt?: string,
   summary?: string, question?: string, plan?: z.infer<typeof Plan>
 }
@@ -103,7 +103,10 @@ export class RoomPmPlans {
     const assignment = latestAssignment(ticket)
     const report = assignment?.report
     const ops = this.store.list<Operation>('operation').filter(op => op.ticketId === ticketId && op.kind !== 'assist')
-    if (ops.some(op => op.state === 'uncertain')) return { ...header, state: 'uncertain' }
+    if (ops.some(op => op.state === 'uncertain')) {
+      const first = ops.length === 1 && ops[0]?.kind === 'start' && !report && worker
+      return { ...header, state: 'uncertain', ...(first && { failedStartCandidate: ops[0]!.id }) }
+    }
     const pending = { ...header, state: 'pending' }
     if (!report || ticket.undelivered.length || ops.some(op => ['claimed', 'queued'].includes(op.state))) return pending
     const input = ticket.inputs.find(input => input.kind === 'trigger' && input.triggerId === triggerId)

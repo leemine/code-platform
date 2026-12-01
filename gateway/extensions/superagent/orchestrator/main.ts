@@ -264,6 +264,15 @@ function activeTicket(operation: Operation) {
   return ticket && !ticket.ended && latestAssignment(ticket)?.id === operation.assignmentId ? ticket : undefined
 }
 
+// Monthly PM and delivery tickets are owned by the room owner; a generic
+// room link alone is insufficient to grant the deployment model.
+function monthlyModelRoom(ticket: Ticket) {
+  const id = store.get<string>('workbench-ticket-room', ticket.id)
+  const room = id && store.get<Room>('workbench-room', id)
+  if (!room || !room.configurationVersion || room.archived || room.owner !== ticket.mandate.actor.id) return
+  if (projectRooms.monthlyPm(room, ticket.id) || room.tickets?.some(item => item.ticketId === ticket.id)) return room.id
+}
+
 function claim(kind: string, authorizedOwners?: Set<string>) {
   if (kind === 'route') engine.evaluateDue()
   const all = store.list<Operation>('operation')
@@ -348,7 +357,7 @@ function claim(kind: string, authorizedOwners?: Set<string>) {
       ...(item?.expertId && operation.kind === 'start' ? { roomTicketTitle: item.title,
         roomExpertName: room.configuration?.experts.find(e => e.id === item.expertId)?.name } : {}),
       ...operation, inputIds, owner, session_id: binding?.session_id, project_dir: binding?.project_dir,
-      execution, workspace, modelRoom: roomScope?.roomId ?? store.get<string>('personal-trial-origin', ticket.id), runtimeProject: store.get<Binding>('binding', ticket.id)?.runtimeProject,
+      execution, workspace, modelRoom: roomScope?.roomId ?? store.get<string>('personal-trial-origin', ticket.id) ?? monthlyModelRoom(ticket), runtimeProject: store.get<Binding>('binding', ticket.id)?.runtimeProject,
       title: ticket.title,
       instruction: operation.kind === 'assist' ? 'Provide scoped expert assistance for the existing Ticket.' : ticket.execution?.assignment, original: origin?.text,
       reference: origin && store.get<string>('reference', origin.id), inputs,
@@ -437,6 +446,24 @@ function dispatch(method: string, params: Args) {
     return projection(boundTicket(Identifier.parse(params.session_id), user(params.owner)))
   }
   if (method === 'workbench_rooms' || method === 'workbench_room' || method.startsWith('workbench_room_')) {
+    // Only a new owner follow-up may consume a Worker-confirmed failed first turn.
+    // The old start stays in the ledger and is never handed to the Worker again.
+    if (method === 'workbench_room_pm_followup' && params.failed_start) {
+      const proof = z.object({ operation: Identifier, session: Identifier }).strict().parse(params.failed_start)
+      const op = store.get<Operation>('operation', proof.operation)
+      const ticket = op && activeTicket(op)
+      const binding = ticket && store.get<Binding>('binding', ticket.id)
+      const room = store.get<Room>('workbench-room', String(params.room_id))
+      if (!room || room.owner !== user(params.owner) || room.project !== params.project_scope
+        || !room.configurationVersion || room.configurationVersion !== params.configuration_version
+        || !op || op.kind !== 'start' || op.state !== 'uncertain' || !ticket || ticket.ended
+        || ticketOperations(ticket.id).length !== 1 || latestAssignment(ticket)?.report
+        || !projectRooms.monthlyPm(room, ticket.id) || !binding || binding.owner !== room.owner
+        || binding.project !== room.project || binding.session_id !== proof.session
+        || store.get<string>('session_ticket', proof.session) !== ticket.id) throw new Refusal('EXECUTION_UNCERTAIN')
+      engine.turnEnded(ticket.id, op.assignmentId!)
+      store.put('operation', op.id, { ...op, state: 'done', confirmedTerminal: 'error', followup: params.operation_id })
+    }
     return projectRooms.dispatch(method, params, user(params.owner), members, workbenchMessage)
   }
   if (method === 'workbench_message') return workbenchMessage(params)
@@ -517,7 +544,7 @@ function dispatch(method: string, params: Args) {
   if (method === 'worker_model_allowed') {
     if (!ticket || !['start', 'deliver', 'assist'].includes(operation.kind) || ticket.mandate.actor.id !== params.owner) return false
     const scope = store.get<RequestRecord>('request', ticket.origin.triggerId)?.roomScope
-    const room = scope?.roomId ?? store.get<string>('personal-trial-origin', ticket.id)
+    const room = scope?.roomId ?? store.get<string>('personal-trial-origin', ticket.id) ?? monthlyModelRoom(ticket)
     const binding = operation.kind === 'assist' ? store.get<Binding>('assist_binding', operation.id) : store.get<Binding>('binding', ticket.id)
     if (!room || room !== params.room_id || !binding || binding.session_id !== params.session_id || binding.project !== params.project_scope) return false
     if (scope) return projectRooms.currentMembership(scope, ticket.mandate.actor.id)

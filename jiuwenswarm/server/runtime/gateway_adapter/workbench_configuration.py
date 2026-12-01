@@ -83,6 +83,41 @@ async def _equipment(experts: list, project_dir: Path, provider: str) -> None:
             raise RoomEquipmentUnavailable(expert["id"]) from exc
 
 
+def _failed_first_turn(candidate: dict, owner: str, project_id: str) -> bool:
+    from jiuwenswarm.server.runtime.session.session_history import get_read_history_path, project_completed_session_prefix
+    from jiuwenswarm.server.runtime.agent_adapter.providers import session_recovery
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+    if not isinstance(candidate, dict) or set(candidate) != {"session", "operation"}:
+        return False
+    sid, operation = candidate["session"], candidate["operation"]
+    if not isinstance(sid, str) or not re.fullmatch(r"web_[a-zA-Z0-9_]{1,100}", sid):
+        return False
+    if not isinstance(operation, str) or not re.fullmatch(r"[0-9a-f]{32}", operation):
+        return False
+    meta = get_session_metadata(sid, cache_bust=True, enable_writeback=False) or {}
+    if any(meta.get(k) != v for k, v in {"session_id": sid, "user_id": owner, "project_id": project_id,
+                                          "execution_provider": "opencode-direct", "work_mode": "code"}.items()):
+        return False
+    if session_recovery.load("opencode", sid, Path(meta["project_dir"])) is not None:
+        return False
+    # The normal UI history reader skips damaged rows. Reconciliation must reject them.
+    path = get_read_history_path(sid)
+    if path.suffix != ".jsonl" or path.resolve() != path:
+        return False
+    with path.open("rb") as stream:
+        raw = stream.read(256 * 1024 + 1)
+    if len(raw) > 256 * 1024 or not raw.endswith(b"\n"):
+        return False
+    records = [json.loads(line) for line in raw.split(b"\n") if line]
+    if not all(isinstance(row, dict) for row in records) or len(records) != 2 or any(row.get("request_id") != operation for row in records):
+        return False
+    first, last = records
+    return (first.get("role") == "user" and first.get("id") == operation + ":user"
+            and last.get("event_type") == "chat.request_completed" and last.get("status") == "error"
+            and project_completed_session_prefix(sid, records) is not None)
+
+
 async def room_configuration(request) -> dict:
     """Require an authenticated account Worker and the original visible Code project."""
     p = request.params
@@ -128,5 +163,10 @@ async def room_configuration(request) -> dict:
     if p["action"] == "read" and p.get("verifyEquipment") is True and actual == sha:
         saved = json.loads(data)
         await _equipment(saved["configuration"]["experts"], Path(project.project_dir), p.get("provider", ""))
-    return {"roomId": room, "projectId": project_id, "environmentId": binding["environment_id"],
+    proof = {}
+    if "inspectFailedStart" in p and p["action"] == "read" and actual == sha:
+        candidate = p["inspectFailedStart"]
+        if await asyncio.to_thread(_failed_first_turn, candidate, request.user_id, project_id):
+            proof["failedStart"] = candidate
+    return {**proof, "roomId": room, "projectId": project_id, "environmentId": binding["environment_id"],
             "epoch": binding["epoch"], "ownerId": request.user_id, "digest": actual, "path": path}

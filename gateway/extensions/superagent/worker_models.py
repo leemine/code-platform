@@ -20,6 +20,9 @@ class WorkerModels:
         self.rooms = set(policy["rooms"])
         self.canary_actors = set(policy["canary_actors"]) if "canary_actors" in policy else None
         self.model_id = policy["model_id"]
+        self.catalog_file = Path(policy["catalog_file"]) if "catalog_file" in policy else None
+        if self.catalog_file and not self.catalog_file.is_absolute():
+            raise ValueError("Worker model catalog must use an absolute operator path")
         self.grant_file = Path(policy["grants_file"])
         if not self.grant_file.is_absolute():
             raise ValueError("Worker model grants must use an absolute operator path")
@@ -30,8 +33,19 @@ class WorkerModels:
         self.selection = {"type": "model", "id": PREFIX + model["model_name"]}
         reference(self.selection)
 
+    def _catalog(self):
+        if self.catalog_file is None:
+            return ModelCatalog()
+        fd = os.open(self.catalog_file, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.geteuid())
+                    or info.st_mode & 0o027 or info.st_size > 65536):
+                raise PermissionError("Worker model catalog must be operator-controlled")
+            return ModelCatalog(json.load(stream))
+
     def _model(self):
-        cfg = ModelCatalog().get_model(self.model_id)["entry"]["model_client_config"]
+        cfg = self._catalog().get_model(self.model_id)["entry"]["model_client_config"]
         url = urlsplit(cfg["api_base"])
         if (cfg["client_provider"].lower() != "openai" or url.scheme != "https" or not url.hostname
                 or url.username or url.password or url.query or url.fragment or not cfg.get("api_key")
@@ -117,7 +131,8 @@ class WorkerModels:
                         from gateway.common.model_routing_registry import ModelSelectionResolver
                         from gateway.common.opencode_model_policy import resolved_model_binding
 
-                        selected = ModelSelectionResolver().resolve(ModelSelection(type="model", id=self.model_id))
+                        resolver = ModelSelectionResolver(self._catalog()) if self.catalog_file else ModelSelectionResolver()
+                        selected = resolver.resolve(ModelSelection(type="model", id=self.model_id))
                         if selected.model_name != body["model"]:
                             raise web.HTTPForbidden()
                         return web.json_response(resolved_model_binding(selected))
