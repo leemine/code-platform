@@ -4,7 +4,8 @@ import { managementView } from './management.ts'
 import { Engine, key, latestAssignment, ticketStage, type Ticket, type Trigger, type WorkerReport }
   from './vendor/superagent/src/core/index.ts'
 import { SettingsSchema, settingsPolicy } from './vendor/superagent/src/policy.ts'
-import { WorkbenchRooms } from './workbench-rooms.ts'
+import { deliveryKind } from './room-deliverables.ts'
+import { WorkbenchRooms, type Room } from './workbench-rooms.ts'
 import { Store, type Operation, type WorkerBinding as Binding } from './sqlite.ts'
 
 const source = 'superagent-web'
@@ -21,7 +22,7 @@ const Report = z.object({ state: z.enum(['ready', 'blocked', 'failed']), summary
   question: z.string().trim().min(1).max(1000).optional() }).strict()
 type Args = Record<string, unknown>
 const Expert = z.object({
-  id: Identifier, version: Identifier, instructions: Text, skills: z.array(Identifier).min(1).max(16),
+  id: Identifier, version: Identifier, template: Identifier.optional(), instructions: Text, skills: z.array(Identifier).min(1).max(16),
 }).strict()
 const Execution = z.object({ mode: z.enum(['single', 'team']), expert: Expert.optional(),
   dispatchMode: z.enum(['autonomous', 'scheduled']).optional(), group: z.literal(true).optional() }).strict()
@@ -268,7 +269,7 @@ function claim(kind: string, authorizedOwners?: Set<string>) {
   const all = store.list<Operation>('operation')
   for (const operation of all) {
     const matches = kind === 'worker' ? ['start', 'deliver', 'assist'].includes(operation.kind) : operation.kind === kind
-    if (!matches || operation.state !== 'queued') continue
+    if (!matches || operation.state !== 'queued' || (operation.retryAfter ?? 0) > Date.now()) continue
     if (kind === 'route') {
       const candidate = engine.candidate(operation.triggerId!)
       if (!candidate || operation.evalId !== candidate.evalId) { settle(operation); continue }
@@ -337,13 +338,21 @@ function claim(kind: string, authorizedOwners?: Set<string>) {
       ? [{ text: store.triggers.get(input.triggerId)?.text ?? '', note: input.note, reference: store.get<string>('reference', input.triggerId), mention: store.get<RequestRecord>('request', input.triggerId)?.mention }] : [])
     if (operation.kind === 'deliver' && (!binding || inputs.length === 0)) { settle(operation); continue }
     settle(operation, 'claimed')
+    const roomId = store.get<string>('workbench-ticket-room', ticket.id)
+    const room = roomId && store.get<Room>('workbench-room', roomId)
+    const item = room && room.tickets?.find(t => t.ticketId === ticket.id)
+    const monthly = room && room.configurationVersion && (item || projectRooms.monthlyPm(room, ticket.id))
     return {
+      ...(monthly ? { monthlyRoomId: roomId } : {}),
+      ...(room && item && operation.kind !== 'assist' ? { deliveryKind: deliveryKind(room, item), businessRule: room.decision?.choice } : {}),
+      ...(item?.expertId && operation.kind === 'start' ? { roomTicketTitle: item.title,
+        roomExpertName: room.configuration?.experts.find(e => e.id === item.expertId)?.name } : {}),
       ...operation, inputIds, owner, session_id: binding?.session_id, project_dir: binding?.project_dir,
       execution, workspace, runtimeProject: store.get<Binding>('binding', ticket.id)?.runtimeProject,
       title: ticket.title,
       instruction: operation.kind === 'assist' ? 'Provide scoped expert assistance for the existing Ticket.' : ticket.execution?.assignment, original: origin?.text,
       reference: origin && store.get<string>('reference', origin.id), inputs,
-      prerequisites: operation.kind === 'start' ? projectRooms.prerequisites(ticket.id) : [],
+      prerequisites: operation.kind === 'start' || (item && operation.kind === 'deliver') ? projectRooms.prerequisites(ticket.id) : [],
       assistanceContext: original && {
         ticketId: ticket.id, objective: original.text, reference: store.get('reference', original.id),
         result: latestAssignment(ticket)?.report,
@@ -463,7 +472,11 @@ function dispatch(method: string, params: Args) {
   }
   const operation = store.get<Operation>('operation', Identifier.parse(params.operation_id))
   if (!operation || operation.state !== 'claimed') throw new Refusal('STALE_OPERATION')
-  if (method === 'defer') { settle(operation, 'queued'); return null }
+  if (method === 'defer') {
+    const retryAfter = params.wait_for_runtime === true ? Date.now() + 15000 : undefined
+    store.put('operation', operation.id, { ...operation, state: 'queued', retryAfter })
+    return null
+  }
   if (method === 'uncertain') { settle(operation, 'uncertain'); return null }
   if (method === 'stopped' && operation.kind === 'stop') {
     settle(operation)
@@ -575,6 +588,7 @@ function dispatch(method: string, params: Args) {
   }
   if (method === 'report') {
     const report: WorkerReport = Report.parse(params.report)
+    const source = reportSource(operation, ticket)
     const groupReply = z.object({ messageId: Identifier, sender: Identifier }).strict().optional().parse(params.group_reply)
     if (groupReply) {
       const root = store.get<RequestRecord>('request', ticket.origin.triggerId)
@@ -591,7 +605,10 @@ function dispatch(method: string, params: Args) {
     const updated = engine.report(ticket.id, next)
     if (!updated.ended && pending) queueDelivery(updated, assignmentId)
     const final = updated.assignments.find(assignment => assignment.id === assignmentId)?.report
-    store.put('operation', operation.id, { ...operation, state: 'done', reportSource: reportSource(operation, ticket),
+    if (final && (operation.kind === 'start' || operation.kind === 'deliver')) {
+      projectRooms.deliveries.save(ticket.id, source, final.at, next.state === 'ready' || next.state === 'blocked' ? params.deliverable : undefined, operation.id)
+    }
+    store.put('operation', operation.id, { ...operation, state: 'done', reportSource: source,
       report: final && { state: report.state, summary: report.summary, at: final.at, groupReply } })
     return null
   }

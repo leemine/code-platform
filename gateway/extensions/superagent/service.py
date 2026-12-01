@@ -8,6 +8,8 @@ from dataclasses import dataclass
 import json
 import logging
 
+from fastapi import HTTPException
+
 from gateway.auth.request_scope import current_scope
 from gateway.extensions.superagent.platform_executor import PlatformExecutionError
 from gateway.extensions.superagent.sidecar import SidecarError
@@ -25,11 +27,12 @@ class PendingInteraction:
 
 
 class TicketService:
-    def __init__(self, sidecar, router, executor, *, account_authority=None):
+    def __init__(self, sidecar, router, executor, *, account_authority=None, room_guard=None):
         self.sidecar = sidecar
         self.router = router
         self.executor = executor
         self.account_authority = account_authority
+        self.room_guard = room_guard
         self._accounts = {}
         self.tasks = []
         self.interactions = {}
@@ -120,6 +123,16 @@ class TicketService:
 
     async def _worker(self, operation):
         async with asyncio.timeout(240), contextlib.AsyncExitStack() as streams:
+            if operation.get("monthlyRoomId"):
+                try:
+                    if self.room_guard is None:
+                        raise RuntimeError("Missing monthly room verifier")
+                    await self.room_guard(operation)
+                except (HTTPException, RuntimeError, PermissionError, OSError):
+                    # Nothing was sent to the Worker. Leave the original intent
+                    # retryable without blocking other rooms or recording a run.
+                    await self._operation("defer", operation, wait_for_runtime=True)
+                    return
             async with self.dispatch_lock:
                 if not await self._operation("dispatchable", operation):
                     return
@@ -157,7 +170,10 @@ class TicketService:
                 await self._operation("started_with_inputs", operation)
                 return
             title = operation["title"]
-            if execution:
+            if operation.get("roomExpertName") and operation.get("roomTicketTitle"):
+                code, _, subject = operation["roomTicketTitle"].partition(" · ")
+                title = f"[{code}] {operation['roomExpertName']} · {subject}"[:140]
+            elif execution:
                 title = f"[{operation['ticketId']}] {title}"[:140]
             session, project_dir = await self.executor.create(user, operation["id"], title, **arguments)
             if not await self._operation(
@@ -193,6 +209,22 @@ class TicketService:
             "For blocked work, put any question for the person in question. Report only work you actually performed.\n"
             + json.dumps(work, ensure_ascii=False)
         )
+        if operation.get("monthlyRoomId") and not operation.get("deliveryKind"):
+            prompt += ("\nPut the completed deliverable inside the JSON summary. If your skill requires separate "
+                       "prose, end with a standalone line WORKBENCH_REPORT followed by a newline and the final "
+                       "JSON report. Do not put samples or commentary after this report.")
+        if operation.get("deliveryKind"):
+            kind = operation["deliveryKind"]
+            shape = {
+                "prototype": "steps: exactly three objects with event (Chinese label), party (A or B), total (cumulative integer yuan), notices (cumulative integer), duplicate (boolean). This data runs the interactive three-step prototype.",
+                "design": "deduplication, transaction, notification: three nonempty Chinese strings containing the actual full design of the deduplication key, transaction boundary, and notice trigger.",
+                "checklist": "checks: nonempty array of {item: string, passed: boolean, evidence: string}. Inspect the actual signed inputs, including their content and artifactVersion. Flag contradictory notice rules even if the inputs were individually signed.",
+            }[kind]
+            prompt += (f"\nReturn a single valid JSON report with state, short summary and an additional top-level "
+                       f"deliverable object. Its exact fields are kind (value {kind}), title (Chinese string), "
+                       f"rule (partial_notice or final_notice_only, as actually specified by this deliverable), {shape} "
+                       f"Room ruling: {operation.get('businessRule')}. No extra fields. Put the complete work in "
+                       "deliverable, not a reference to a file. A conflicting final checklist should report blocked and include its checks.")
         if execution.get("group"):
             inputs = operation.get("inputs") or []
             prompt = inputs[0]["text"] if inputs else operation["original"]
@@ -299,13 +331,13 @@ class TicketService:
                                 return
                 if kind == "chat.final":
                     if not team and event.get("complete"):
-                        await self._operation("report", operation, report=self._report(event))
+                        await self._publish_worker_report(operation, event)
                         return
                     authentic = event.get("member_name") == target if target else event.get("role") in (None, "leader")
                     if authentic and event.get("content"):
                         final = event
                 if not team and event.get("complete") and final:
-                    await self._operation("report", operation, report=self._report(final))
+                    await self._publish_worker_report(operation, final)
                     return
                 if team and not target and kind == "chat.processing_status" and event.get("is_processing") is False \
                         and event.get("is_complete") is True and isinstance(event.get("member_count"), int):
@@ -362,10 +394,17 @@ class TicketService:
                     task.cancel()
                 await asyncio.gather(*pending, return_exceptions=True)
 
+    async def _publish_worker_report(self, operation, event):
+        report = self._report(event, monthly=bool(operation.get("monthlyRoomId")), delivery=bool(operation.get("deliveryKind")))
+        body = report.pop("deliverable", None)
+        await self._operation("report", operation, report=report, **({"deliverable": body} if body is not None else {}))
+
     @staticmethod
-    def _report(event):
+    def _report(event, *, monthly=False, delivery=False):
         try:
             content = event.get("content", "").strip()
+            if monthly and "\nWORKBENCH_REPORT\n" in "\n" + content:
+                content = ("\n" + content).rsplit("\nWORKBENCH_REPORT\n", 1)[1].strip()
             if content.startswith("```json\n") and content.endswith("\n```"):
                 content = content[len("```json\n"):-len("\n```")]
             parsed = json.loads(content)
@@ -378,7 +417,20 @@ class TicketService:
         if state not in ("ready", "blocked", "failed") or not isinstance(summary, str) or not summary.strip():
             return {"state": "blocked", "summary": "The turn ended without a valid Worker report. Review the platform session."}
         result = {"state": state, "summary": summary[:12000]}
+        if delivery and isinstance(parsed.get("deliverable"), dict):
+            result["deliverable"] = parsed["deliverable"]
         question = parsed.get("question")
+        if state == "blocked" and isinstance(question, dict) and isinstance(question.get("text"), str):
+            lines = [question["text"].strip()]
+            options = question.get("options")
+            if lines[0] and isinstance(options, list):
+                for option in options:
+                    if isinstance(option, str):
+                        lines.append(option.strip())
+                    elif isinstance(option, dict) and isinstance(option.get("label"), str):
+                        parts = (option.get("id"), option["label"], option.get("detail"))
+                        lines.append(" ".join(part.strip() for part in parts if isinstance(part, str) and part.strip()))
+            question = "\n".join(line for line in lines if line)
         if state == "blocked" and isinstance(question, str) and question.strip():
             result["question"] = question[:1000]
         return result

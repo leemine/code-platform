@@ -61,6 +61,7 @@ for _operation in ("READ", "WRITE", "LIST", "MKDIR"):
 
 _ensure_req_method("PROJECT_IMPORT", "project.import")
 _ensure_req_method("PROJECT_RUNTIME_PREPARE", "project.runtime.prepare")
+_ensure_req_method("PROJECT_ROOM_CONFIGURATION", "project.room.configuration")
 
 __all__ = [
     "PROMPT_SUGGESTION_READY_EVENT",

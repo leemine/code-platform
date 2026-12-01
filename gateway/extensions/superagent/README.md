@@ -62,3 +62,20 @@ The observer reads the owner's existing Code session in place. The group databas
 On a directly attached shared host, configure the existing `JIUWENSWARM_APPLICATION_WORKER_KEY_FILE` for both Gateway and AgentServer. Limit access to those services. Cloud instances use their existing per-instance service authentication.
 
 In an enabled room, enter a task in the group composer and click **请 AI 办事**. The room Router can create a ticket, continue one of your existing tickets in that room, or skip dispatch. Expand your latest submission to see its ticket ID and the Worker result for that request, including after a page reload. Enter and Send still deliver ordinary group messages. Share a deliverable with other members through room receipts.
+
+
+### Product-line and monthly-release rooms
+
+Open **版本协作室** in the authenticated Workbench, choose a product line and a month, and select **新增**. Enter a room name, choose authorized project members and roles, then choose experts, skills and pinned asset sections. Invited participants open the same shared room from their monthly list. Existing rooms without a release remain available in the project.
+
+Set `superagent.room_product_lines` to a list of project product lines with `id` and `name`. The default line is `pl-credit`. Configure expert skills in `superagent.expert_skills` and install them in the executing account. The loan example maps `w-pm` to the installed `product-decision-expert` 1.0.0 template with its bundled `product-decision-agent` skill and the additional `aet-req-analysis` skill. Its example assets are use case `UC-LCP-037@1` and the three-event callback sample, revision 1.0.
+
+Monthly creation requires CloudWorkspace and a registered Code project. Gateway creates or reuses the owner's account environment. It publishes the room after the Worker validates the selected equipment, stores its room-specific configuration and returns a matching readback. A retry with an unchanged submission reuses the original operation. Upgrade Gateway and Worker together.
+
+### Nominate the room PM and adopt a plan
+
+Select the PM, use-case author, prototype designer, architect and reviewer in the monthly room. Install the supplied `loan-solution-architect` 1.0.0 agent template in the executing account and bind `aet-req-design` to `w-architect`. The PM uses its template and the selected analysis skill. Members nominate the PM with a room message. The owner authorizes the request, the business decider records the ruling, and the owner sends the answer back to the original PM ticket. The owner can inspect and adopt the resulting current plan once. The room retains the source message, requesting actor, PM version and dependency links. Native worker titles show the room ticket code and assigned role.
+
+In a monthly loan room with an adopted PM plan, open the prototype, design and final checklist directly from their tickets. A reviewer can replay the callbacks and sign the version they inspected. Members can reopen signed content. Owners can also open the original execution session. The final checklist pins both signed inputs. Conflicting notification rules or callback results block final acceptance. Existing summary-only archives remain readable.
+
+Choose **查看归档** on an archived monthly room to open its accepted chapters directly. Each chapter shows the recorded summary, signature and version, with pinned prerequisites and a read-only deliverable preview when available. Older summary-only chapters display their original text.

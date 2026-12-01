@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
 from functools import cached_property
 import json
@@ -10,7 +11,10 @@ from typing import Annotated, Literal
 from urllib.parse import unquote
 from uuid import UUID
 
+from gateway.auth.account_authenticator import current_account
+from gateway.extensions.superagent import monthly_rooms as monthly
 from gateway.extensions.superagent.platform_executor import PlatformExecutionError
+from gateway.extensions.superagent.room_runtime import prepare_room_runtime, verify_room_runtime
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -58,6 +62,9 @@ class ProjectRoomInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: UUID
     title: str = Field(min_length=1, max_length=160)
+    productLineId: monthly.Key | None = None
+    month: monthly.Month | None = None
+    configuration: monthly.Configuration | None = None
 
 
 class ProjectRoomMessage(BaseModel):
@@ -65,6 +72,21 @@ class ProjectRoomMessage(BaseModel):
     id: UUID
     text: str = Field(min_length=1, max_length=12000)
     mentions: list[Annotated[str, Field(min_length=1, max_length=160)]] = Field(default_factory=list, max_length=41)
+
+
+class ProductManagerTurn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    id: UUID
+    text: str = Field(min_length=1, max_length=11000)
+
+
+class StartManagerTurn(ProductManagerTurn):
+    requestId: str | None = Field(default=None, min_length=1, max_length=160)
+
+
+class RoomSplit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    pmVersion: str | None = Field(default=None, min_length=1, max_length=160)
 
 
 class ProjectRoomHistory(BaseModel):
@@ -90,6 +112,7 @@ class ProjectRoomMember(BaseModel):
 
 
 class ProjectRoomAcceptance(BaseModel):
+    artifactVersion: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     model_config = ConfigDict(extra="forbid")
     ticketId: str = Field(min_length=1, max_length=160)
     version: str = Field(min_length=1, max_length=160)
@@ -152,12 +175,28 @@ class GroupInvitation(BaseModel):
 
 
 LOAN_RULE_VERSION = "UC-LCP-037@1"
-LOAN_SCENARIO = (
+PM_ID = "w-pm"
+PM_TEMPLATE = monthly.PM_TEMPLATE
+PM_ANALYSIS_SKILL = monthly.PM_ANALYSIS
+PM_LOAN_CONTRACT = (
+    "本次为联合贷需求澄清与拆单。读取并使用 product-decision-agent 与 aet-req-analysis。"
+    "需求方要求复演三次回调后展示金额与实际送达通知数。目前业务方尚未确定通知时点，可裁定的选项是每笔首次成功时通知、整单全部完成时通知。"
+    "只使用演练数据，无真实放款或通知。尚未收到协作室正式裁定时，列明已知事实和需要决定的问题，"
+    "以 blocked 回执的 question 字符串写出问题和两种口径对复演结果的影响，等待业务方在协作室作答。"
+    "收到协作室裁定后，根据当事人的输入自主确定工单数量、标题、依赖和可验证的交付物。"
+    "可派给 w-usecase（用例）、w-proto（原型）、w-architect（概要设计；历史房间也可选 w-data）、w-review（验收）。"
+    "输出单个 JSON 回执。ready 回执的 summary 必须是序列化为字符串的 JSON 对象，"
+    "对象含 items 数组。每项含 code（WB- 加至少三位数字）、title（不要重复编号）、expertId、"
+    "deliverable（文本）、acceptance（可验证条件的字符串数组）、dependsOn（依赖的 code 数组，无依赖用空数组）。"
+)
+LOAN_FACTS = (
     "联合贷回调演练，金额单位为元。申请总额120000，A、B各60000。"
     "按A首次成功、A重复成功、B首次成功顺序处理，累计成功金额分别为60000、60000、120000。"
     "三次事件的唯一键依次为 A/CB-A-001、A/CB-A-001、B/CB-B-001；去重键为资金方加回调ID。"
     "重复事件返回已处理回执，不改变金额或通知次数。通知数指 MockSender 已确认送达次数，发送成功发生于该演练步骤内。"
-    "四票均仅覆盖这三次成功回调。失败、超额、对账和通知重试不进入该版本验收。"
+    "本版本仅覆盖这三次成功回调。失败、超额、对账和通知重试不进入该版本验收。"
+)
+LOAN_SCENARIO = LOAN_FACTS + (
     "仅用演练数据，禁止接入真实放款或通知接口，不执行命令或读写文件。报告使用明确给定的口径。"
 )
 LOAN_DRAFTS = (
@@ -188,10 +227,11 @@ class Catalog:
                 "id": rule["sectionId"], "title": "还款尾差归属", "body": rule["body"],
             }]}],
         }
+        self.assets.update({asset["id"]: asset for asset in monthly.loan_assets(LOAN_SCENARIO)})
         self.cases = {item["id"]: item for item in snapshot["useCases"]}
         demo_case = fixtures["useCase"]
         self.cases[demo_case["id"]] = dict(demo_case, assetId=DEMO_ID, source=source)
-        self.experts = json.loads((ASSETS / "experts.json").read_text())
+        self.experts = [*json.loads((ASSETS / "experts.json").read_text()), monthly.PM_EXPERT, monthly.ARCH_EXPERT]
 
     def directory(self):
         assets = deepcopy(list(self.assets.values()))
@@ -265,13 +305,45 @@ class WorkbenchAPI:
             return {"execution": execution}
         if not data.expertId:
             return {}
-        entry = next((item for item in self.catalog.experts if item["id"] == data.expertId), None)
-        skills = settings.get("expert_skills", {}).get(data.expertId)
-        if not entry or not skills:
+        return {"execution": self.expert_execution(data.expertId)}
+
+    def expert_execution(self, expert_id):
+        entry = next((item for item in self.catalog.experts if item["id"] == expert_id), None)
+        skills = self.tickets.plugin.settings.get("expert_skills", {}).get(expert_id)
+        if not entry or not skills or (expert_id == PM_ID and PM_ANALYSIS_SKILL not in skills):
             raise HTTPException(400, detail="EXPERT_NOT_CONFIGURED")
-        return {"execution": {"mode": "single", "expert": {
-            "id": entry["id"], "version": entry["key"], "instructions": entry["procedure"], "skills": skills,
-        }}}
+        expert = {"id": entry["id"], "version": entry["key"], "instructions": entry["procedure"], "skills": skills}
+        if expert_id == PM_ID:
+            expert["template"] = PM_TEMPLATE
+        elif expert_id == "w-architect":
+            expert["template"] = monthly.ARCH_TEMPLATE
+        return {"mode": "single", "expert": expert}
+
+    def room_execution(self, room, expert_id):
+        if not room.get("configurationVersion"):
+            return self.expert_execution(expert_id)
+        profile = next((e for e in room["configuration"]["experts"] if e["id"] == expert_id), None)
+        if not profile or not profile["skills"] or (expert_id == PM_ID and PM_ANALYSIS_SKILL not in profile["skills"]):
+            raise HTTPException(409, detail="ROOM_EXPERT_SKILL_NOT_BOUND")
+        expert = {"id": expert_id, "version": profile["profileVersion"], "instructions": profile["instructions"],
+                  "skills": [skill for skill in profile["skills"] if skill not in profile["builtinSkills"]]}
+        if profile.get("template"):
+            expert["template"] = profile["template"]
+        return {"mode": "single", "expert": expert}
+
+    @staticmethod
+    def loan_evidence(room):
+        citation = {"useCaseId": "UC-LCP-037", "revisionId": LOAN_RULE_VERSION}
+        if not room.get("configurationVersion"):
+            return {"citation": citation, "content": LOAN_FACTS}
+        required = {("UC-LCP-037", LOAN_RULE_VERSION, "acceptance"), ("loan-callback-samples", "1.0", "events")}
+        pins = {(a["assetId"], a["revisionId"], a["sectionId"]): a for a in room["configuration"]["assets"]}
+        if not required <= pins.keys():
+            raise HTTPException(409, detail="ROOM_ASSET_NOT_BOUND")
+        selected = [pins[k] for k in sorted(required)]
+        citation["configurationVersion"] = room["configurationVersion"]
+        citation["assets"] = [{k: a[k] for k in ("assetId", "revisionId", "sectionId")} for a in selected]
+        return {"citation": citation, "content": "\n".join(a["body"] for a in selected)}
 
     def routes(self):
         projects = "/api/superagent/v1/workbench/projects/{room_id}"
@@ -282,6 +354,7 @@ class WorkbenchAPI:
             HTTPRouteContribution("/api/superagent/v1/workbench/projects", self.project_rooms, ("GET", "POST")),
             HTTPRouteContribution("/api/superagent/v1/workbench/projects/{room_id}", self.project_room),
             HTTPRouteContribution("/api/superagent/v1/workbench/projects/{room_id}/history", self.project_room_history),
+            HTTPRouteContribution(projects + "/tickets/{ticket_id}/deliverables/{version}", self.deliverable),
             HTTPRouteContribution(projects + "/receipts", self._receipt_route(self.receipts), ("GET", "POST")),
             HTTPRouteContribution(projects + "/personal-trials", self._receipt_route(self.personal_trial), ("POST",)),
             HTTPRouteContribution(projects + "/personal-result-shares", self._receipt_route(self.share_summary), ("POST",)),
@@ -363,7 +436,8 @@ class WorkbenchAPI:
         archives = await self.tickets._call("workbench_room_archives", owner, **arguments)
         return [
             {"id": ARCHIVE_PREFIX + room["id"], "name": room["title"] + " · 验收归档",
-             "projectId": PROJECT, "owner": room["owner"], "description": "联合贷演练的四张已验收工单。",
+             "projectId": PROJECT, "owner": room["owner"],
+             "description": f"联合贷演练的 {len(room['sections'])} 张已验收工单。",
              "simulation": True, "revisions": [{
                  "id": "archive-v1", "publishedAt": room["archived"]["at"],
                  "source": {"label": "协作室验收版本", "roomId": room["id"]},
@@ -383,11 +457,13 @@ class WorkbenchAPI:
         section = next((item for item in revision["sections"] if reference.get("sectionId") == item["id"]), None)
         if not section:
             raise HTTPException(404, detail="ASSET_VERSION_NOT_FOUND")
-        return {**reference, "assetName": archives[0]["name"], "title": section["title"],
+        accepted = {key: section[key] for key in ("ticketId", "artifactVersion", "signedBy", "signedAt", "rule", "prerequisites")
+                    if key in section}
+        return {**reference, **accepted, "assetName": archives[0]["name"], "title": section["title"],
                 "body": section["body"], "source": {**revision["source"], "ref": section["sourceVersion"]}}
 
     async def room(self, request: Request):
-        owner = await self.tickets._owner(request)
+        owner = await self._room_actor(request)
         query = request.query_params
         view = query.get("view")
         if view == "catalog":
@@ -399,7 +475,9 @@ class WorkbenchAPI:
             directory["assets"].extend(archives)
             configured = self.tickets.plugin.settings.get("expert_skills", {})
             for expert in directory["experts"]:
-                expert["executable"] = expert["id"] in configured
+                expert_id = expert["id"]
+                skills = configured.get(expert_id, ())
+                expert["executable"] = bool(skills) and (expert_id != PM_ID or PM_ANALYSIS_SKILL in skills)
             directory["nativeTeam"] = self.tickets.plugin.settings.get("native_team", False)
             directory["nativeGroup"] = bool(directory["nativeTeam"] and self.tickets.plugin.settings.get("group_experts"))
             for expert in directory["experts"]:
@@ -496,13 +574,60 @@ class WorkbenchAPI:
             raise HTTPException(403, detail="ACCOUNT_CHANGED")
         return owner
 
+    async def _monthly_member_names(self, owner):
+        principal = current_account()
+        if principal is None or principal.user_id != owner:
+            return None
+        lookup = getattr(principal.accounts, "members", None)
+        if not callable(lookup):
+            return None
+        try:
+            accounts = await asyncio.to_thread(lookup, principal.token)
+        except PermissionError:
+            raise HTTPException(401, detail="AUTHENTICATION_REQUIRED") from None
+        except (OSError, RuntimeError):
+            raise HTTPException(503, detail="MEMBER_DIRECTORY_UNAVAILABLE") from None
+        allowed = set(self.tickets.plugin.settings["members"])
+        return {entry["user_id"]: entry["username"] for entry in accounts if entry["user_id"] in allowed}
+
     async def project_rooms(self, request: Request):
         owner = await self._room_actor(request)
+        settings = self.tickets.plugin.settings
         if request.method == "GET":
-            return await self.tickets._call("workbench_rooms", owner)
+            if request.query_params.get("view") == "setup":
+                return monthly.setup_catalog(self.catalog, settings, owner, await self._monthly_member_names(owner))
+            try:
+                query = monthly.RoomList.model_validate(dict(request.query_params))
+            except ValidationError:
+                raise HTTPException(400, detail="BAD_REQUEST") from None
+            return await self.tickets._call("workbench_rooms", owner, **query.model_dump(exclude_defaults=True))
         data = await self.tickets._body(request, ProjectRoomInput)
-        return await self.tickets._call("workbench_room_create", owner, operation_id=str(data.id),
-                                        project=self.tickets.plugin.settings["project_id"], title=data.title.strip())
+        title = data.title.strip()
+        if not title:
+            raise HTTPException(400, detail="ROOM_TITLE_REQUIRED")
+        if data.productLineId is None and data.month is None and data.configuration is None:
+            return await self.tickets._call("workbench_room_create", owner, operation_id=str(data.id),
+                                            project=settings["project_id"], title=title)
+        if not data.configuration or not data.month or data.productLineId not in {
+                line["id"] for line in monthly.product_lines(settings)}:
+            raise HTTPException(400, detail="INVALID_MONTHLY_ROOM")
+        return await self._configure_monthly(request, owner, data.id, data.configuration, title=title,
+                                             productLineId=data.productLineId, month=data.month)
+
+    async def _configure_monthly(self, request, owner, operation, selection, **fields):
+        settings = self.tickets.plugin.settings
+        configuration = monthly.normalize_configuration(self.catalog, settings, owner, selection,
+                                                        await self._monthly_member_names(owner))
+        proposed = await self.tickets._call("workbench_room_reserve", owner, operation_id=str(operation),
+                                            configuration=configuration, **fields)
+        if proposed["completed"]:
+            return proposed["room"]
+        room = proposed["room"]
+        receipt = await prepare_room_runtime(self.tickets.plugin, owner, room)
+        if await self._room_actor(request) != owner:
+            raise HTTPException(403, detail="ACCOUNT_CHANGED")
+        return await self.tickets._call("workbench_room_apply", owner, room_id=room["id"],
+                                        operation_id=str(operation), receipt=receipt)
 
     async def project_room(self, request: Request):
         owner = await self._room_actor(request)
@@ -511,6 +636,12 @@ class WorkbenchAPI:
             raise HTTPException(400, detail="BAD_REQUEST")
         return await self.tickets._call("workbench_room", owner, room_id=request.path_params["room_id"],
                                         include_messages=include_messages == "true")
+
+    async def deliverable(self, request: Request):
+        owner = await self._room_actor(request)
+        document = await self.tickets._call("workbench_room_deliverable", owner, room_id=request.path_params["room_id"],
+                                            ticket_id=request.path_params["ticket_id"], version=request.path_params["version"])
+        return JSONResponse(document, headers={"Cache-Control": "private, no-store", "Vary": "Cookie"})
 
     async def project_room_history(self, request: Request):
         owner = await self._room_actor(request)
@@ -623,6 +754,10 @@ class WorkbenchAPI:
         owner = await self._room_actor(request)
         room_id = request.path_params["room_id"]
         action = request.path_params["action"]
+        if action == "configuration":
+            update = await self.tickets._body(request, monthly.Update)
+            return await self._configure_monthly(request, owner, update.id, update.configuration,
+                                                 room_id=room_id, expected_version=update.expectedVersion)
         if action == "message":
             data = await self.tickets._body(request, ProjectRoomMessage)
             return await self.tickets._call("workbench_room_message", owner, room_id=room_id,
@@ -640,26 +775,74 @@ class WorkbenchAPI:
         if action == "accept":
             data = await self.tickets._body(request, ProjectRoomAcceptance)
             return await self.tickets._call("workbench_room_accept", owner, room_id=room_id,
-                                            ticket_id=data.ticketId, version=data.version)
-        if action == "split":
+                                            ticket_id=data.ticketId, version=data.version,
+                                            **({"artifact_version": data.artifactVersion} if data.artifactVersion else {}))
+        if action == "pm-request":
+            data = await self.tickets._body(request, ProductManagerTurn)
+            return await self.tickets._call("workbench_room_pm_request", owner, room_id=room_id,
+                                            operation_id=str(data.id), text=data.text)
+        if action in {"pm-start", "pm-followup"}:
+            start = action == "pm-start"
+            data = await self.tickets._body(request, StartManagerTurn if start else ProductManagerTurn)
             room = await self.tickets._call("workbench_room", owner, room_id=room_id)
             if room["owner"] != owner:
                 raise HTTPException(403, detail="FORBIDDEN")
-            if room.get("tickets"):
-                return room["tickets"]
+            options = {}
+            if room.get("configurationVersion"):
+                options["configuration_version"] = room["configurationVersion"]
+            if start:
+                options["execution"] = self.room_execution(room, PM_ID)
+                facts = self.loan_evidence(room)
+                facts["content"] += PM_LOAN_CONTRACT
+                if room.get("configurationVersion"):
+                    facts["content"] += " 本房间可分派的专家：" + "、".join(
+                        e["id"] for e in room["configuration"]["experts"] if e["id"] != PM_ID and e["skills"]
+                    )
+                options["evidence"] = facts
+                if data.requestId:
+                    options["request_id"] = data.requestId
+            method = "workbench_room_pm_start" if start else "workbench_room_pm_followup"
+            return await self.tickets._call(method, owner, room_id=room_id, operation_id=str(data.id),
+                                            text=data.text, **options)
+        if action == "pm-plan":
+            return await self.tickets._call("workbench_room_pm_plan", owner, room_id=room_id)
+        if action == "split":
+            data = await self.tickets._body(request, RoomSplit, allow_empty=True)
+            room = await self.tickets._call("workbench_room", owner, room_id=room_id)
+            if room["owner"] != owner:
+                raise HTTPException(403, detail="FORBIDDEN")
+            pm_plan = room.get("pm")
+            if pm_plan and not data.pmVersion:
+                raise HTTPException(409, detail="PM_PLAN_VERSION_REQUIRED")
             decision = room.get("decision")
             if not decision:
                 raise HTTPException(409, detail="ROOM_DECISION_REQUIRED")
             notice = "通知次数依次为1、1、2。" if decision["choice"] == "partial_notice" else "通知次数依次为0、0、1。"
-            specification = LOAN_SCENARIO + notice
-            evidence = {"citation": {"useCaseId": "UC-LCP-037", "revisionId": LOAN_RULE_VERSION},
-                        "content": specification}
-            drafts = [
-                {"title": title, "text": work, "evidence": evidence,
-                 **self.execution(WorkbenchInput(id=UUID(int=0), projectId=PROJECT, text=work, expertId=expert))}
-                for title, expert, work in LOAN_DRAFTS
-            ]
-            return await self.tickets._call("workbench_room_split", owner, room_id=room_id, drafts=drafts)
+            options = {}
+            if room.get("configurationVersion"):
+                options["configuration_version"] = room["configurationVersion"]
+            if room.get("tickets"):
+                if data.pmVersion:
+                    return await self.tickets._call("workbench_room_split", owner, room_id=room_id,
+                                                    pm_version=data.pmVersion, **options)
+                return room["tickets"]
+            evidence = self.loan_evidence(room)
+            if not room.get("configurationVersion"):
+                evidence["content"] = LOAN_SCENARIO
+            evidence["content"] += notice
+            if options:
+                runtime = await self.tickets._call("workbench_room_runtime", owner, room_id=room_id)
+                await verify_room_runtime(self.tickets.plugin, owner, runtime["room"], runtime["receipt"])
+                if runtime["room"]["configurationVersion"] != room["configurationVersion"]:
+                    raise HTTPException(409, detail="STALE_INTERACTION")
+            if data.pmVersion:
+                items = ((pm_plan or {}).get("plan") or {}).get("items", [])
+                executions = {item["expertId"]: self.room_execution(room, item["expertId"]) for item in items}
+                return await self.tickets._call("workbench_room_split", owner, room_id=room_id,
+                                                pm_version=data.pmVersion, executions=executions, evidence=evidence, **options)
+            drafts = [{"title": title, "text": work, "evidence": evidence,
+                       "execution": self.room_execution(room, expert)} for title, expert, work in LOAN_DRAFTS]
+            return await self.tickets._call("workbench_room_split", owner, room_id=room_id, drafts=drafts, **options)
         raise HTTPException(404, detail="NOT_FOUND")
 
     async def ruling(self, request: Request):

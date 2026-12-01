@@ -18,6 +18,7 @@ interface Operation {
   ticketId?: string
   assignmentId?: string
   inputIds?: string[]
+  retryAfter?: number
   report?: { state: string, summary: string, at: string, groupReply?: { messageId: string, sender: string } }
   reportSource?: { projectId: string, owner: string, sessionId: string, topicId: string }
   state: 'queued' | 'claimed' | 'uncertain' | 'done'

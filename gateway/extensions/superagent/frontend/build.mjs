@@ -46,7 +46,8 @@ await writeFile(new URL('workbench-fixtures.json', out), JSON.stringify({ asset,
 
 const originalBridge = await read('vendor/workbench/standalone-bridge.js')
 const originalWorkbench = await read('vendor/workbench/index.html')
-const bridge = (await read('src/workbench-receipts.js')) + '\n' + (await read('src/workbench.js'))
+const bridge = (await Promise.all(['workbench-receipts.js', 'workbench-monthly.js', 'workbench-deliverables.js', 'workbench.js']
+  .map(name => read('src/' + name)))).join('\n')
 
 function replaceOnce(html, before, after) {
   if (html.split(before).length !== 2) throw new Error('Workbench adapter anchor changed: ' + before)
@@ -54,7 +55,7 @@ function replaceOnce(html, before, after) {
 }
 
 let workbench = replaceOnce(originalWorkbench, originalBridge, bridge)
-workbench = replaceOnce(workbench, '</style>\n</head>', (await read('src/workbench-receipts.css')) + '\n</style>\n</head>')
+workbench = replaceOnce(workbench, '</style>\n</head>', (await read('src/workbench-receipts.css')) + (await read('src/workbench-monthly.css')) + (await read('src/workbench-deliverables.css')) + '\n</style>\n</head>')
 workbench = replaceOnce(workbench, '    <div class="chat-rule">\n      <span class="cr-main">',
   "    ${__req('js/workbench-live.js').roomBar()}\n    <div class=\"chat-rule\">\n      <span class=\"cr-main\">")
 workbench = replaceOnce(workbench, "<button class=\"send-btn\" data-act=\"send\">${icon('send', 15)}</button>",
@@ -65,6 +66,28 @@ workbench = replaceOnce(workbench,
 workbench = replaceOnce(workbench, 'const person = isBot ? BOT : getMember(m.authorId);',
   'const person = isBot ? BOT : m.livePerson ?? getMember(m.authorId);')
 const live = "__req('js/workbench-live.js')"
+workbench = replaceOnce(workbench, "  const h = location.hash || '#/project/pj-order/chat';",
+  "  const h = location.hash || (new URLSearchParams(location.search).has('room') ? '#/project/pj-order/chat' : '#/loan/versions');")
+workbench = replaceOnce(workbench, "  if (parts[0] === 'project' && parts[1]) {",
+  `  if (parts[0] === 'loan' && parts[1]?.split('?')[0] === 'versions') {
+    state.ui.guideOpen = false;
+    state.ui.modal = null;
+    state.ui.drawer = null;
+    return { name: 'monthly' };
+  }
+  if (parts[0] === 'project' && parts[1]) {`)
+workbench = replaceOnce(workbench, '  <nav class="nav-main">', `  <nav class="nav-main">
+    <button class="nav-item \${route.name === 'monthly' ? 'on' : ''}" data-act="nav" data-href="#/loan/versions">
+      \${icon('chat', 16)}<span>版本协作室</span></button>`)
+workbench = replaceOnce(workbench, '  view.innerHTML = viewHTML();',
+  `  if (state.route.name === 'monthly') ${live}.monthly.mount(view);
+  else { ${live}.monthly.leave(); view.innerHTML = viewHTML(); }`)
+workbench = replaceOnce(workbench, '  let crumbs = [{ label:', `  if (route.name === 'monthly') return '<div class="tb-left"><div class="crumbs"><a href="#/portfolio">产品线总览</a> / <b>版本协作室</b></div></div><span class="wm-account">' + esc(${live}.monthly.actor() || '') + '</span>';
+  let crumbs = [{ label:`)
+workbench = replaceOnce(workbench, '      <div><b>李明</b><span>产品负责人</span></div>',
+  `      <div><b>\${esc(${live}.displayAccount() || '李明')}</b><span>\${${live}.displayAccount() ? '登录账号' : '产品负责人'}</span></div>`)
+workbench = replaceOnce(workbench, 'font-size:12px">李明</span>\n      <div><b>', `font-size:12px">\${esc((${live}.displayAccount() || '李明').slice(0, 2))}</span>\n      <div><b>`)
+workbench = replaceOnce(workbench, 'font-size:12px">李明</span>\n  </div>', `font-size:12px">\${esc((${live}.displayAccount() || '李明').slice(0, 2))}</span>\n  </div>`)
 workbench = replaceOnce(workbench, '  const msgs = messagesOf(p.id);',
   `  const msgs = messagesOf(p.id);
   const roomView = ${live};
