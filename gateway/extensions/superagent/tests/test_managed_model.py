@@ -16,7 +16,8 @@ from jiuwenswarm.server.runtime.agent_adapter.providers.worker_model_bridge impo
 
 
 @pytest.mark.asyncio
-async def test_bound_model_revocation_and_wrong_model(tmp_path, monkeypatch):
+@pytest.mark.parametrize("managed_team", [False, True])
+async def test_bound_model_revocation_and_wrong_model(tmp_path, monkeypatch, managed_team):
     authority = tmp_path / 'instance-auth.json'
     monkeypatch.setenv(SERVICE_AUTH_ENV, str(authority))
     grant = tmp_path / 'grants.json'
@@ -61,13 +62,20 @@ async def test_bound_model_revocation_and_wrong_model(tmp_path, monkeypatch):
     bridge = WorkerModelBridge('session')
     try:
         await bridge.start()
-        async with issuer.serve({'owner':'member','modelRoom':'room','id':'op'},'session',principal), ClientSession() as client:
+        operation = {"owner": "member", "modelRoom": "room", "id": "op", "ticketId": "ticket"}
+        if managed_team:
+            operation["execution"] = {"mode": "team", "managedTeam": True}
+        async with issuer.serve(operation, 'session', principal), ClientSession() as client:
             async def ask(model='fixture'):
                 async with client.post(bridge.url + '/chat/completions', json={'model':model},
                                        headers={'Authorization':'Bearer '+bridge.password}) as r:
                     return r.status, await r.read()
             assert await ask() == (200,b'data: model reply\n\n')
-            assert await bridge.recovery_binding('fixture') == resolved_model_binding(original)
+            if managed_team:
+                for wrong in (None, "another-operation"):
+                    with pytest.raises(PermissionError):
+                        await bridge.recovery_binding("fixture", operation_id=wrong)
+            assert await bridge.recovery_binding("fixture", operation_id="op" if managed_team else None) == resolved_model_binding(original)
             async with client.post(bridge.url + '/recovery-binding', json={'model': 'fixture'},
                                    headers={'Authorization': 'Bearer ' + bridge.password}) as r:
                 assert r.status == 404

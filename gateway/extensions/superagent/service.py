@@ -33,6 +33,7 @@ class TicketService:
         self.executor = executor
         self.account_authority = account_authority
         self.worker_models = None
+        self.native_team_rooms = frozenset()
         self.room_guard = room_guard
         self._accounts = {}
         self.tasks = []
@@ -155,6 +156,11 @@ class TicketService:
             await self._consume(stream, operation, session, first_event)
 
     def _uses_managed_model(self, operation):
+        if (operation.get("execution") or {}).get("managedTeam"):
+            if (operation["execution"].get("mode") != "team" or self.executor.team_provider != "harness"
+                    or operation.get("modelRoom") not in self.native_team_rooms or self.worker_models is None):
+                raise PermissionError("Managed Team dispatch is unavailable")
+            return True
         return (self.worker_models is not None and self.worker_models.eligible(operation["owner"], operation.get("modelRoom"))
                 and (operation.get("execution") or {}).get("mode") != "team"
                 and self.executor.execution_provider == "opencode-direct")

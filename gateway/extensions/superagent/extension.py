@@ -86,6 +86,13 @@ class SuperAgentPlugin(ApplicationPluginExtension):
         if (not isinstance(templates, list) or not all(isinstance(room, str) and room in checklists for room in templates)
                 or len(set(templates)) != len(templates)):
             raise ValueError("superagent.execution_template_rooms must list unique enabled checklist rooms")
+        team_rooms = self.settings.get("native_team_rooms", [])
+        if (not isinstance(team_rooms, list) or not all(isinstance(room, str) and room in templates for room in team_rooms)
+                or len(set(team_rooms)) != len(team_rooms)):
+            raise ValueError("superagent.native_team_rooms must list unique execution template rooms")
+        if team_rooms and (self.settings.get("team_provider", "harness") != "harness"
+                           or not set(team_rooms).issubset((self.settings.get("worker_model") or {}).get("rooms", []))):
+            raise ValueError("Native Team rooms require the harness provider and a scoped managed Worker model")
         recommendations = self.settings.get("checklist_recommendation_rooms", [])
         if (not isinstance(recommendations, list) or not all(isinstance(room, str) and room in checklists for room in recommendations)
                 or len(set(recommendations)) != len(recommendations)):
@@ -156,6 +163,7 @@ class SuperAgentPlugin(ApplicationPluginExtension):
                 cloud = self.registry.get_application_plugin("cloud_workspace")
                 self.service.worker_models = WorkerModels(policy, lambda: cloud.environments.store,
                                                          sidecar, self.settings["project_id"])
+            self.service.native_team_rooms = frozenset(self.settings.get("native_team_rooms", ()))
             self.service.start()
         except BaseException:
             self.lease.release()

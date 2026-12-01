@@ -299,8 +299,10 @@ class WorkbenchAPI:
     def catalog(self):
         return Catalog()
 
-    def team_execution(self, *, group=False):
+    def team_execution(self, *, group=False, room_id=None):
         settings = self.tickets.plugin.settings
+        if room_id in settings.get("native_team_rooms", ()):
+            return {"mode": "team", "managedTeam": True, "dispatchMode": settings.get("team_dispatch_mode") or "scheduled"}
         if not settings.get("native_team", False):
             raise HTTPException(400, detail="TEAM_DISPATCH_NOT_AVAILABLE")
         if group:
@@ -673,7 +675,7 @@ class WorkbenchAPI:
                 target = intent["execution"]
                 binding = {}
                 if target["mode"] == "team":
-                    execution = self.team_execution()
+                    execution = self.team_execution(room_id=room_id)
                 elif target.get("expertId"):
                     room = await self.tickets._call("workbench_room", actor, room_id=room_id, include_messages=False)
                     execution = self.room_execution(room, target["expertId"])

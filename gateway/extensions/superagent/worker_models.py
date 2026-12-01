@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 import hmac
 import secrets
 import json
+import logging
 import os
 from pathlib import Path
 import socket
@@ -127,6 +128,8 @@ class WorkerModels:
                     except Exception:
                         raise web.HTTPForbidden() from None
                     if request.path == "/v1/recovery-binding":
+                        if (operation.get("execution") or {}).get("managedTeam") and body.get("operation_id") != operation["id"]:
+                            raise web.HTTPForbidden()
                         from gateway.common.model_selection import ModelSelection
                         from gateway.common.model_routing_registry import ModelSelectionResolver
                         from gateway.common.opencode_model_policy import resolved_model_binding
@@ -147,6 +150,11 @@ class WorkerModels:
                         async for chunk in answer.content.iter_any():
                             await response.write(chunk)
                         await response.write_eof()
+                        if (operation.get("execution") or {}).get("managedTeam"):
+                            logging.getLogger(__name__).info(
+                                "Native Team model response completed ticket=%s operation=%s session=%s model=%s",
+                                operation["ticketId"], operation["id"], sid, body["model"],
+                            )
                         return response
                 app.router.add_post("/v1/chat/completions", forward)
                 app.router.add_post("/v1/recovery-binding", forward)

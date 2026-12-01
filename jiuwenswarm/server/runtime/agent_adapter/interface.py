@@ -4037,6 +4037,17 @@ class JiuWenSwarm:
             )
 
         try:
+            if is_team_mode:
+                from gateway.common.worker_model_reference import reference
+                from jiuwenswarm.agents.harness.team import get_team_manager
+                selection = request.params.get("model_selection")
+                if selection is None:
+                    from jiuwenswarm.server.runtime.session.model_selection_store import get_session_model_selection
+                    stored = get_session_model_selection(session_id)
+                    selection = stored.model_dump() if stored else None
+                managed = reference(selection)
+                if managed is not None:
+                    await get_team_manager(cid).authorize_worker_model(session_id, rid, managed)
             inputs, memory_mode, user_turn = self._build_inputs(request)
         except asyncio.CancelledError:
             _schedule_feedback_once("cancelled")
