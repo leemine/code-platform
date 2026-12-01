@@ -106,6 +106,7 @@ class _Session:
     directory: str
     swarm_id: str = ""
     model_revision: str = ""
+    workbench_model: str | None = None
     restored: bool = False
     active: bool = False
     abort_failed: bool = False
@@ -382,6 +383,13 @@ class OpenCodeAdapter:
                 return recovery.revision(managed_model_binding(policy, saved))
         return metadata.get("model_selection_revision")
 
+    def resolve_host_model_reference(self, selection):
+        from gateway.common.worker_model_reference import reference
+        model = reference(selection)
+        if model is not None and (not self._executable or self._relay_url):
+            raise ValueError("Managed Worker model requires a session-owned OpenCode server")
+        return model
+
     def execution_input_policy(self, request):
         from ..execution_input import ExecutionInputPolicy
         sid = request.session_id or "default"
@@ -399,8 +407,21 @@ class OpenCodeAdapter:
 
     @staticmethod
     def _set_service_models(session, execution):
-        if session.service and execution is not None:
-            from .opencode_models import build_server_model_config
+        from gateway.common.worker_model_reference import PREFIX, reference
+        from .opencode_models import build_server_model_config
+
+        if not session.service:
+            return
+        selected = getattr(execution.model, "model_id", None) if execution else None
+        if execution and session.workbench_model and selected != session.workbench_model:
+            raise ValueError("A managed Worker must keep its bound model")
+        if selected and selected.startswith(PREFIX):
+            session.workbench_model = selected
+        if session.workbench_model:
+            model = reference({"type": "model", "id": session.workbench_model})
+            session.service.managed_session = session.swarm_id
+            session.service.model_config, _ = build_server_model_config(models=[model])
+        elif execution is not None:
             session.service.model_config, _ = build_server_model_config(
                 models=execution.models, settings=execution.model_settings)
 
@@ -446,6 +467,7 @@ class OpenCodeAdapter:
             from .opencode_equipment import Equipment
             session = _Session(binding["native_id"] if binding else "", directory, swarm_id=session_id,
                 model_revision=binding["model_revision"] if binding else "", restored=bool(binding), equipment=Equipment(),
+                workbench_model=binding.get("workbench_model") if binding else None,
                 usage=OpenCodeUsage(complete=not bool(binding)), project_id=project_id,
                 shared_provider=shared_provider, runtime_id=runtime_id,
                 worker_permission_profile=worker_profile,
@@ -538,7 +560,7 @@ class OpenCodeAdapter:
             settings_revision=recovery.settings_revision(self._session_recovery_settings(
                 session.project_id, session.shared_provider, session.runtime_id,
             )),
-            permission=session.desired_permission, shared_provider=session.shared_provider,
+            permission=session.desired_permission, shared_provider=session.shared_provider, workbench_model=session.workbench_model,
         )
         if service:
             service.retain_data = True

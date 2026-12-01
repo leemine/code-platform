@@ -69,6 +69,11 @@ export class WorkbenchRooms {
     return { accepted: true, id, seq }
   }
 
+  isMember(id: string, project: string, actor: string) {
+    const room = this.store.get<Room>('workbench-room', id)
+    return Boolean(room && room.project === project && this.allows(room, actor))
+  }
+
   currentMembership(scope: { roomId: string, project: string, membership: string }, actor: string) {
     const room = this.store.get<Room>('workbench-room', scope.roomId)
     return Boolean(room && room.project === scope.project && this.allows(room, actor)

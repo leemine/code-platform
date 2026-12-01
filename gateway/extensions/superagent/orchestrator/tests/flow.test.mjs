@@ -739,7 +739,15 @@ test('same actor routes within a room and shares one independent summary without
     async function finish(session, summary) {
       const op = await c('claim', { kind: 'worker' });
       await c('bound', { operation_id: op.id, session_id: session, project_dir: home, project_scope: 'p' });
+      if (op.modelRoom) {
+        const grant = { operation_id: op.id, session_id: session, owner: op.owner, project_scope: 'p', room_id: room.id };
+        assert.equal(await c('worker_model_allowed', grant), true);
+        for (const changed of [{session_id:'other'}, {owner:'other'}, {project_scope:'other'}, {room_id:'other'}]) {
+          assert.equal(await c('worker_model_allowed', {...grant, ...changed}), false);
+        }
+      }
       await c('report', { operation_id: op.id, report: { state: 'ready', summary } });
+      await assert.rejects(c('worker_model_allowed', {operation_id: op.id}), /STALE_OPERATION/);
       return op.id;
     }
     await finish('group-session', 'original');

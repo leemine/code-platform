@@ -30,6 +30,7 @@ class TicketService:
         self.router = router
         self.executor = executor
         self.account_authority = account_authority
+        self.worker_models = None
         self._accounts = {}
         self.tasks = []
         self.interactions = {}
@@ -128,6 +129,8 @@ class TicketService:
                     return
                 session, stream = prepared
                 await streams.enter_async_context(contextlib.aclosing(stream))
+                if self._uses_managed_model(operation):
+                    await streams.enter_async_context(self.worker_models.serve(operation, session, self._accounts.get(operation["owner"])))
                 # A keepalive only acknowledges the transport. Wait for the
                 # Runtime response before allowing a concurrent stop to drain it.
                 async for first_event in stream:
@@ -138,11 +141,20 @@ class TicketService:
                     return
             await self._consume(stream, operation, session, first_event)
 
+    def _uses_managed_model(self, operation):
+        return (self.worker_models is not None and operation.get("modelRoom") in self.worker_models.rooms
+                and (operation.get("execution") or {}).get("mode") != "team"
+                and self.executor.execution_provider == "opencode-direct")
+
     async def _prepare_worker(self, operation):
         user = operation["owner"]
         session = operation.get("session_id")
         project_dir = operation.get("project_dir")
         execution = operation.get("execution") or {}
+        if self._uses_managed_model(operation):
+            if not self.worker_models.granted(user, operation["modelRoom"]):
+                raise PermissionError("Worker model grant unavailable")
+            execution = {**execution, "managedModel": self.worker_models.selection}
         workspace = operation.get("workspace")
         runtime_project = operation.get("runtimeProject")
         if workspace:

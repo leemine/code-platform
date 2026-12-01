@@ -46,3 +46,15 @@ Team 的正式复审沿用 WorkSwarm 原生调度。试点实例开启 `modes.te
 群路由、个人试算与摘要回群使用独立的 `superagent.scoped_trial_rooms` 名单，默认为空。每个试点群也须在 `worker_receipt_rooms` 中。移除试点后，新操作被拒绝，已发布回执仍按原成员权限读取。
 
 在试点群输入框填写任务，点击「请 AI 办事」。群 Router 可以新建群工单、续办本人在该群的原工单或判断无需派工。「我最近提交的任务」显示工单号及本次 Worker 返回的结果，刷新页面后仍可查看。按 Enter 或点击发送可照常向群成员发消息。向其他成员发布交付仍使用「群回执」。
+
+### 为试点群的 Code Worker 授予模型使用权
+
+在专属 Gateway 的模型目录中配置支持 HTTPS 的 OpenAI 兼容模型。给 `superagent.worker_model` 设置已有的 `model_id`、`rooms` 和 `grants_file`。其中 `rooms` 是 `scoped_trial_rooms` 的子集，`grants_file` 是仅运维可写的 Gateway 绝对路径。文件格式如下，账号使用认证主体 ID。
+
+```json
+{"<room-id>": ["<actor-id>"]}
+```
+
+成员经群输入框派工或从回执发起个人试算时，账号自有的 `opencode-direct` 会话通过临时绑定访问指定模型。上游密钥保存在 Gateway。Gateway 在每个模型请求开始时验证登录、实例绑定、工单操作、Worker 会话、群成员资格和模型授权。原子替换授权文件即可撤销后续请求。已开始返回的响应可以完成。查看回执与使用模型分别授权。
+
+此配置要求 Linux x86-64 或 arm64、Landlock ABI 3 以上，以及由 Gateway 和对应 Worker 共享的实例认证目录。Worker 需要可写的独立项目和会话运行目录。启动器限制 Code CLI 及其后代的文件访问；未能应用限制时启动失败。验收群新建的托管会话支持按原工单续办。既有账号模型会话按原模型绑定恢复，启用前应验证已有工单兼容性。

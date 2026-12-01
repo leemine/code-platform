@@ -48,11 +48,25 @@ class SessionService:
         self.client = None
         self.revision = None
         self.model_config = None
+        self.managed_session = None
+        self.bridge = None
 
     async def configure(self, equipment, *, permission_profile="default"):
         model_config = self.model_config
         if model_config is None:  # Legacy direct SessionService API.
             model_config, _ = build_server_model_config()
+        if self.managed_session:
+            from copy import deepcopy
+            from gateway.common.worker_model_reference import REFERENCE_URL
+            from .worker_model_bridge import WorkerModelBridge
+            model_config = deepcopy(model_config)
+            entries = list(model_config["provider"].values())
+            if len(entries) != 1 or entries[0]["options"].get("baseURL") != REFERENCE_URL:
+                raise ValueError("Managed Worker requires one host model reference")
+            if self.bridge is None:
+                self.bridge = WorkerModelBridge(self.managed_session)
+            await self.bridge.start()
+            entries[0]["options"].update(baseURL=self.bridge.url, apiKey=self.bridge.password)
         config = {**model_config, "$schema": "https://opencode.ai/config.json", "autoupdate": False,
                   "permission": permission_config(equipment, permission_profile),
                   "skills": {"paths": [str(self.root / "skills")]}, "mcp": equipment.mcps}
@@ -99,8 +113,20 @@ class SessionService:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
+        command = [self.executable]
+        if self.managed_session:
+            import sys
+            # Only these process inputs are needed by the CLI. The model credential stays on the Gateway.
+            env = {k: v for k, v in env.items() if k in {"HOME", "PATH", "LANG", "LC_ALL", "TZ",
+                "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+                "OPENCODE_CONFIG", "OPENCODE_SERVER_PASSWORD"}}
+            temporary = self.root / "tmp"
+            temporary.mkdir(mode=0o700, exist_ok=True)
+            env["TMPDIR"] = str(temporary)
+            command = [sys.executable, "-I", str(Path(__file__).with_name("worker_filesystem.py")),
+                       self.directory, str(self.root), str(Path(shutil.which(self.executable) or self.executable).resolve(strict=True))]
         self.process = await asyncio.create_subprocess_exec(
-            self.executable, "serve", "--hostname", "127.0.0.1", "--port", str(port),
+            *command, "serve", "--hostname", "127.0.0.1", "--port", str(port),
             cwd=self.directory, env=env, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             start_new_session=os.name != "nt",
         )
@@ -149,5 +175,8 @@ class SessionService:
 
     async def close(self):
         await self.stop()
+        if self.bridge:
+            await self.bridge.close()
+            self.bridge = None
         if not self.retain_data:
             shutil.rmtree(self.root)

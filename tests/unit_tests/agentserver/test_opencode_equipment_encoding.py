@@ -33,13 +33,10 @@ async def test_skill_and_config_written_as_utf8(modules, monkeypatch, tmp_path):
     (source / 'resource.bin').write_bytes(b'\x00\xff')
     equipment = equipment_module.Equipment()
     equipment_module.add_skill(equipment, source)
-    service = service_module.SessionService.__new__(service_module.SessionService)
-    service.root = tmp_path / 'session'
-    service.root.mkdir()
-    service.process = service.client = service.revision = None
+    from jiuwenswarm.common import utils
+    monkeypatch.setattr(utils, 'get_agent_sessions_dir', lambda: tmp_path / 'sessions')
+    service = service_module.SessionService('unused-cli', str(tmp_path))
     service.model_config = {}
-    service.executable = 'unused-cli'
-    service.directory = str(tmp_path)
 
     async def spawn(*args, **kwargs):
         assert (service.root / 'skills/0/SKILL.md').read_text(encoding='utf-8') == text

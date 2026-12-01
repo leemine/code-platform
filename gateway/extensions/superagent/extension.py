@@ -106,6 +106,15 @@ class SuperAgentPlugin(ApplicationPluginExtension):
             sidecar = Sidecar(entry, root / "tickets.sqlite", self.settings["members"], node)
             router = RouterAdapter(root / "router", self.settings["router_model"])
             self.service = TicketService(sidecar, router, self.executor, account_authority=self.account_authority)
+            policy = self.settings.get("worker_model")
+            if policy is not None:
+                from gateway.extensions.superagent.worker_models import WorkerModels
+                if not isinstance(policy.get("rooms"), list) or not set(policy["rooms"]).issubset(
+                        self.settings.get("scoped_trial_rooms", [])):
+                    raise ValueError("Managed Worker models require scoped rooms")
+                cloud = self.registry.get_application_plugin("cloud_workspace")
+                self.service.worker_models = WorkerModels(policy, lambda: cloud.environments.store,
+                                                         sidecar, self.settings["project_id"])
             self.service.start()
         except BaseException:
             self.lease.release()
