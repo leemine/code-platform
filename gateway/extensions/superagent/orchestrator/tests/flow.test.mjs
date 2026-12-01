@@ -781,6 +781,51 @@ test('same actor routes within a room and shares one independent summary without
     assert.equal(result.receipt.author,'bob');
     assert.equal(result.receipt.canView,false);
     assert.equal(result.receipt.ticketId,undefined);
+    const checklists = who => c('workbench_room_checklist',{...who,action:'list',data:{task:'到账通知'}});
+    const act = (who,action,data) => c('workbench_room_checklist',{...who,action,data});
+    const excerpt = {kind:'receipt',id:result.receipt.id,version:result.receipt.at,excerpt:result.receipt.summary};
+    const content = {title:'到账通知',condition:'可能重复投递',exception:'分次到账',items:[
+      {action:'同一笔 600 元事件投递两次',expected:'仅一笔有效流水'},
+      {action:'同一订单分次到账 400 和 200',expected:'两笔流水，合计 600 元'}]};
+    const create = {command:randomUUID(),source:excerpt,content};
+    await assert.rejects(act(bob,'create',{...create,source:{...excerpt,excerpt:'unshared private data'}}),/STALE_INTERACTION/);
+    const candidate = await act(bob,'create',create);
+    assert.deepEqual(await act(bob,'create',create),candidate);
+    const current = async () => (await checklists(bob)).candidates.find(x=>x.id===candidate.id);
+    const move = async (who,action,fields={}) => act(who,action,{command:randomUUID(),id:candidate.id,rev:(await current()).rev,...fields});
+    await move(bob,'submit',{content});
+    assert.deepEqual((await checklists(alice)).assets,[]);
+    await assert.rejects(move(bob,'review',{reason:'self'}),/FORBIDDEN/);
+    await move(alice,'return',{reason:'注明反例'});
+    await move(bob,'submit',{content});
+    await move(alice,'review',{reason:'两类事件覆盖完整'});
+    await assert.rejects(move(bob,'publish'),/FORBIDDEN/);
+    await move(alice,'publish');
+    const version = (await checklists(bob)).assets[0].id;
+    assert.equal((await checklists(bob)).assets[0].recommended,true);
+    const adopt = {command:randomUUID(),task:'验证支付渠道',version,selected:[0,1]};
+    const draft = await act(bob,'adopt',adopt);
+    assert.deepEqual(await act(bob,'adopt',adopt),draft);
+    assert.equal(await c('claim',{kind:'worker'}),null);
+    assert.equal(await c('claim',{kind:'route'}),null);
+    assert.deepEqual(await fingerprint(),before);
+    const ready = (await checklists(bob)).drafts[0];
+    assert.equal(ready.trigger,undefined);
+    assert.deepEqual(ready.items,content.items);
+    const sent = await act(bob,'send',{id:draft.id});
+    assert.deepEqual(await act(bob,'send',{id:draft.id}),{id:sent.id});
+    const routed = await route(side,{action:'accept',title:'到账通知验证',instruction:'执行检查',reason:'new'});
+    assert.deepEqual(routed.tickets,[]);
+    const work = await c('claim',{kind:'worker'});
+    assert.match(work.reference,/两笔流水/);
+    await c('bound',{operation_id:work.id,session_id:'checklist-session',project_dir:home,project_scope:'p'});
+    await c('report',{operation_id:work.id,report:{state:'ready',summary:'two checks exercised'}});
+    await act(alice,'feedback',{command:randomUUID(),id:draft.id,results:['pass','fail'],note:'分次到账被拦住'});
+    assert.equal((await checklists(bob)).drafts[0].feedback.results[1],'fail');
+    await move(alice,'disable');
+    assert.equal((await checklists(bob)).assets.length,0);
+    await assert.rejects(act(bob,'adopt',{...adopt,command:randomUUID()}),/NOT_FOUND/);
+
     await assert.rejects(c('workbench_room_resolve',{...alice,receipt_id:result.receipt.id}),/NOT_FOUND/);
     assert.deepEqual(await fingerprint(),before);
     assert.equal(await c('claim',{kind:'worker'}),null);
@@ -824,7 +869,7 @@ test('a confirmed PM report creates the actual room tickets from its versioned d
     await c('workbench_room_decide', { ...decider, choice: 'partial_notice' });
     const executions = Object.fromEntries([firstItem, secondItem].map(item => [item.expertId, profile(item.expertId)]));
     const evidence = { citation: { useCaseId: 'UC-LCP-037' }, content: 'Synthetic callback receipts' };
-    const apply = version => c('workbench_room_split', { ...actor, pm_version: version, executions, evidence });
+    const apply = version => c('workbench_room_split', { ...actor, pm_version: version, executions, evidence, checklists_enabled:true });
     await assert.rejects(apply(draft.version), /STALE_INTERACTION/);
     await assert.rejects(c('workbench_room_split', { ...actor, drafts: [] }), /CONFLICT/);
     const follow = { ...actor, operation_id: 'answer', text: 'Incorporate the decision and finalize the plan' };
@@ -850,6 +895,18 @@ test('a confirmed PM report creates the actual room tickets from its versioned d
     await side.close();
     side = await open(db, ['alice', 'bob'], 'loan');
     assert.equal((await read()).version, final.version);
+    const pub = (await c('workbench_room_publish',{...actor,operation_id:delivery.id,ticket_id:first.ticketId})).receipt;
+    const command = (action,data={}) => c('workbench_room_checklist',{...actor,action,data:{command:randomUUID(),...data}});
+    const content = {title:'签认通知',condition:'文档按版本签认',exception:'两个独立修订',items:[{action:'重复签认通知',expected:'一条记录'}]};
+    const check = await command('create',{source:{kind:'receipt',id:pub.id,version:pub.at,excerpt:'Accepted use cases'},content});
+    const head = async () => (await command('list')).candidates.find(i=>i.id===check.id);
+    for (const action of ['submit','review','publish'])
+      await command(action,{id:check.id,rev:(await head()).rev,content,reason:'核对通过'});
+    const selection = {task:firstItem.title,version:(await head()).version,selected:[0],plan:{version:final.version,code:firstItem.code}};
+    await assert.rejects(command('adopt',{...selection,plan:{...selection.plan,version:draft.version}}),/STALE_INTERACTION/);
+    const used = await command('adopt',selection);
+    await assert.rejects(command('send',{id:used.id}),/CONFLICT/);
+    assert.equal(await c('claim',{kind:'worker'}),null);
     const tickets = await apply(final.version);
     assert.deepEqual(tickets.map(t => t.title), ['WB-701 · Investigate partial callbacks', 'WB-705 · Sketch the pending view']);
     assert.deepEqual(tickets[1].dependencies, [tickets[0].ticketId]);
@@ -858,6 +915,7 @@ test('a confirmed PM report creates the actual room tickets from its versioned d
     const child = await c('claim', { kind: 'worker' });
     assert.equal(child.ticketId, tickets[0].ticketId);
     assert.ok(child.original.includes(firstItem.acceptance[0]));
+    assert.match(child.original,/重复签认通知/);
     const source = JSON.parse(child.reference);
     assert.equal(source.sourceTicketId, first.ticketId);
     assert.equal(source.version, final.version);

@@ -4,6 +4,7 @@ import { key, latestAssignment } from './vendor/superagent/src/core/index.ts'
 import { RoomDeliverables, deliveryKind, hasReviewInputs } from './room-deliverables.ts'
 import { Store, type Operation } from './sqlite.ts'
 import { RoomTimeline } from './room-timeline.ts'
+import { RoomChecklists } from './room-checklists.ts'
 import { RoomReceipts } from './room-receipts.ts'
 import { MonthlyRooms, matchesMonth, monthlySummary, type MonthlyFields } from './monthly-rooms.ts'
 import { RoomPmPlans, type OpenTicket, type DraftTicket } from './room-pm-plan.ts'
@@ -36,9 +37,11 @@ export class WorkbenchRooms {
   readonly deliveries: RoomDeliverables
   private readonly pm: RoomPmPlans
   private readonly reports: RoomReceipts
+  private readonly checklists: RoomChecklists
   private readonly monthly: MonthlyRooms
 
   constructor(private readonly store: Store, private readonly reject: Failure) {
+    this.checklists = new RoomChecklists(store, reject)
     this.deliveries = new RoomDeliverables(store)
     this.pm = new RoomPmPlans(store, reject)
     this.timeline = new RoomTimeline(store)
@@ -183,6 +186,25 @@ export class WorkbenchRooms {
       'workbench_room_pm_plan'].includes(method) ? 'owner'
       : method === 'workbench_room_accept' || method === 'workbench_room_decide' ? 'decide' : 'member'
     const room = this.owned(params.room_id, project, actor, privilege)
+    if (method === 'workbench_room_checklist') {
+      const membership = this.membership(room, actor)
+      const data = z.record(z.string(), z.unknown()).parse(params.data)
+      if (params.action === 'adopt' && data.plan !== undefined) {
+        if (actor !== room.owner) return this.reject('FORBIDDEN')
+        const target = z.object({version:Id,code:Id}).strict().parse(data.plan)
+        const pm = this.pm.view(room)
+        if (room.tickets || !pm.decisionCurrent || pm.version !== target.version ||
+            !pm.plan?.items.some(item => item.code === target.code)) return this.reject('STALE_INTERACTION')
+      }
+      if (params.action === 'send') {
+        const id = Id.parse(data.id)
+        const operation = key('dispatch-room-checklist', room.id, actor, membership, id)
+        return this.checklists.send(room, actor, membership, id, (text, evidence) =>
+          openTicket({ owner: actor, operation_id: operation, topic_id: operation, text, evidence },
+            { roomId: room.id, project, membership, newOnly: true }))
+      }
+      return this.checklists.dispatch(room, actor, membership, Id.parse(params.action), data)
+    }
     if (method === 'workbench_room_personal_trial') {
       const id = z.uuid().parse(params.operation_id)
       const snapshot = this.reports.trialSource(room, params.receipt_id)
@@ -314,10 +336,15 @@ export class WorkbenchRooms {
       const items: NonNullable<Room['tickets']> = []
       for (const [index, draft] of drafts.entries()) {
         const topicId = randomUUID()
-        const ticket = openTicket({
+        const selection = version && draft.code ? this.checklists.planDraft(room,version,draft.code) : undefined
+        if (selection && params.checklists_enabled !== true) return this.reject('FORBIDDEN')
+        const text = selection ? draft.text + '\n采用的验收清单：\n' + this.checklists.checks(selection) : draft.text
+        const opened = openTicket({
           topic_id: topicId, operation_id: key('room-ticket', room.id, String(index)),
-          owner: room.owner, text: `${draft.title}\n${draft.text}`, execution: draft.execution, evidence: draft.evidence,
-        }).ticket
+          owner: room.owner, text: `${draft.title}\n${text}`, execution: draft.execution, evidence: draft.evidence,
+        })
+        const ticket = opened.ticket
+        if (selection) this.checklists.recordDispatch(selection,opened.id)
         if (!ticket) return this.reject('ROUTE_REJECTED')
         this.store.put('workbench-ticket-room', ticket.id, room.id)
         items.push({ topicId, ticketId: ticket.id, title: draft.title, ...(draft.expertId && { expertId: draft.expertId }),

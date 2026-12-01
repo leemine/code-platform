@@ -27,7 +27,7 @@ const Expert = z.object({
 const Execution = z.object({ mode: z.enum(['single', 'team']), expert: Expert.optional(),
   dispatchMode: z.enum(['autonomous', 'scheduled']).optional(), group: z.literal(true).optional() }).strict()
 type Execution = z.infer<typeof Execution>
-type RoomScope = { roomId: string, project: string, membership: string }
+type RoomScope = { roomId: string, project: string, membership: string, newOnly?: boolean }
 type RequestRecord = { roomScope?: RoomScope, owner: string, triggerId: string, ticketId?: string, digest: string,
   explicitFollow?: boolean, topicId?: string, citation?: unknown, execution?: Execution, mention?: string }
 type Topic = { owner: string, triggerId: string }
@@ -135,7 +135,7 @@ function requestProjection(record: RequestRecord) {
 
 function matchesRoute(ticket: Ticket, request: RequestRecord) {
   const room = store.get<string>('workbench-ticket-room', ticket.id)
-  return ticket.mandate.actor.id === request.owner && room === request.roomScope?.roomId
+  return !request.roomScope?.newOnly && ticket.mandate.actor.id === request.owner && room === request.roomScope?.roomId
     && ticket.ended?.by !== 'human'
     && (!request.roomScope || projectRooms.currentMembership(request.roomScope, request.owner))
 }

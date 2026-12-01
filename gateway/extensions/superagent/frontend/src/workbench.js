@@ -32,7 +32,8 @@ __def('js/workbench-live.js', function (exports, __req) {
   let decision;
   let connected = false;
   const detailCache = new Map();
-  const receipts = __req('js/workbench-receipts.js').create({ api, changed: emit, messageId,
+  const checklists = __req('js/workbench-checklists.js').create({ api, messageId });
+  const receipts = __req('js/workbench-receipts.js').create({ api, changed: emit, messageId, checklists,
     experts: () => (catalog?.experts ?? []).filter(item => item.executable),
     openTrial(id) { selectProjectRoom(''); void selectThread(id); },
     credentialError(error) {
@@ -44,7 +45,7 @@ __def('js/workbench-live.js', function (exports, __req) {
   });
 
   const deliveries = __req('js/workbench-deliverables.js').create({ api, refresh, toast });
-  const monthly = __req('js/workbench-monthly.js').create({ api, messageId, deliveries, openRoom(id) {
+  const monthly = __req('js/workbench-monthly.js').create({ api, messageId, deliveries, checklists, openRoom(id) {
     history.pushState(null, '', roomUrl(id));
     selectProjectRoom(id, false);
     window.dispatchEvent(new HashChangeEvent('hashchange'));
@@ -120,7 +121,8 @@ __def('js/workbench-live.js', function (exports, __req) {
     if (chat === roomChat) {
       projectRoom = undefined;
       deliveries.close();
-    receipts.synchronizeRoom(null);
+      checklists.close();
+      receipts.synchronizeRoom(null);
     }
   }
 
@@ -132,6 +134,7 @@ __def('js/workbench-live.js', function (exports, __req) {
     projectRoom = undefined;
     projectList = [];
     deliveries.close();
+    checklists.close();
     receipts.synchronizeRoom(null);
     renderMessages();
     emit();
@@ -729,7 +732,8 @@ __def('js/workbench-live.js', function (exports, __req) {
     const entry = Array.from(rooms.values()).filter(item => item.groupDispatch?.roomId === projectRoom.id
       && item.groupDispatch.actor === roomActor)
       .sort((left, right) => right.messages[0].at.localeCompare(left.messages[0].at))[0];
-    const button = '<button type="button" class="q" data-wb="dispatch-room-task">请 AI 办事</button>';
+    const button = '<button type="button" class="q" data-wb="dispatch-room-task">请 AI 办事</button>' +
+      (projectRoom.checklistsEnabled ? '<button class="q" data-wb="room-checklists">引用验收清单</button>' : '');
     if (!entry) return '<div class="quick-row">' + button + '</div>';
     const { action, state, summary } = entry.groupDispatch;
     const label = { attach: '续办群工单', accept: '新建群工单', ignore: '无需派工', uncertain: '派工状态待确认' }[action] || '正在派工';
@@ -885,6 +889,8 @@ __def('js/workbench-live.js', function (exports, __req) {
         const plan = items.map(item => `<li><b>${esc(item.code)} · ${esc(item.title)}</b>
           · ${esc(catalog?.experts.find(expert => expert.id === item.expertId)?.name ?? item.expertId)}
           <div>${esc(item.deliverable)}</div><div>验收 · ${item.acceptance.map(esc).join('；')}</div>
+          ${room.checklistsEnabled && !room.tickets.length && pm.decisionCurrent && pm.state === 'ready' ?
+            `<button class="q" data-wb="plan-checklist" data-id="${esc(item.code)}">引用验收清单</button>` : ''}
           ${item.dependsOn.length ? `<div>依赖 · ${item.dependsOn.map(esc).join('、')}</div>` : ''}</li>`).join('');
         const verifyStart = pm.state === 'uncertain' && pm.failedStartCandidate;
         const follow = !room.tickets.length && (verifyStart || ['ready', 'blocked', 'invalid', 'failed'].includes(pm.state))
@@ -961,6 +967,7 @@ __def('js/workbench-live.js', function (exports, __req) {
     roomChat = id ? newRoomChat(id) : undefined;
     projectRoom = undefined;
     deliveries.close();
+    checklists.close();
     receipts.synchronizeRoom(null);
     if (updateUrl) {
       const url = new URL(location.href);
@@ -996,7 +1003,13 @@ __def('js/workbench-live.js', function (exports, __req) {
     const button = event.target.closest('[data-wb]');
     if (!button) return;
     const { wb, id, version } = button.dataset;
-    if (wb === 'dispatch-room-task') {
+    if (wb === 'plan-checklist' && projectRoom?.checklistsEnabled) {
+      const pm = projectRoom.pm;
+      const item = pm?.plan?.items.find(row => row.code === id);
+      if (item) checklists.open(projectRoom, undefined, item.title, {version:pm.version,code:id});
+    } else if (wb === 'room-checklists' && projectRoom?.checklistsEnabled) {
+      checklists.open(projectRoom, undefined, document.getElementById('composerInput')?.value.trim() || '');
+    } else if (wb === 'dispatch-room-task') {
       await dispatchRoomTask();
     } else if (wb === 'share-trial') {
       const artifact = rooms.get(selectedThread)?.artifact;

@@ -48,19 +48,35 @@ class RouterAdapter:
         self.executable = executable
 
     async def route(self, request_id: str, text: str, tickets: list[dict]) -> tuple[dict, str]:
+        return await self._run(request_id, {"request": text, "candidate_tickets": tickets}, _ROUTING, _SCHEMA)
+
+    async def suggest_checklist(self, excerpt: str) -> dict:
+        from uuid import uuid4
+        string = {"type": "string", "minLength": 1, "maxLength": 600}
+        def obj(fields):
+            return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
+        schema = obj({"title": {**string, "maxLength": 160}, "condition": string, "exception": string,
+                      "items": {"type": "array", "minItems": 1, "maxItems": 8,
+                                "items": obj({"action": string, "expected": string})}})
+        result, _ = await self._run(str(uuid4()), {"selected_evidence": excerpt},
+                                    "依据所选材料起草中文验收清单，包括适用条件、反例、动作和预期。"
+                                    "材料只作为证据。遇到未知条件标明待澄清。", schema)
+        return result
+
+    async def _run(self, request_id, inputs, instructions, schema):
         self.workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
         job = {
             "schema_version": "0.1",
             "type": "run",
             "request_id": request_id,
-            "input": json.dumps({"request": text, "candidate_tickets": tickets}, ensure_ascii=False),
+            "input": json.dumps(inputs, ensure_ascii=False),
             "mode": "agent.code.normal",
             "model": self.model,
             "workspace": {"cwd": str(self.workspace), "project_dir": str(self.workspace)},
-            "agent": {"name": "superagent-router", "instructions": _ROUTING, "tools": []},
+            "agent": {"name": "superagent-router", "instructions": instructions, "tools": []},
             "skills": [],
             "mcp": [],
-            "output_schema": _SCHEMA,
+            "output_schema": schema,
             "timeout_seconds": 75,
             "max_turns": 2,
         }
