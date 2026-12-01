@@ -1946,12 +1946,45 @@ class AgentOSRouterClient(AgentServerClient):
                                          session_id=read.session, user_id=read.owner, params=read.params(), is_stream=False)
         token = active_read.set(read)
         try:
-            response = await self.send_existing_request(envelope, expected_instance_id=row["instance_id"], timeout=20)
+            runtime = await self._agent_manager.get_agent(read.owner, BUILTIN_AGENT_TYPE,
+                                                          key_values={"session_id": read.session})
+            if runtime is None:
+                response = await self._read_cold_worker_history(policy, owner, row, read, envelope)
+            else:
+                response = await self.send_existing_request(envelope, expected_instance_id=row["instance_id"], timeout=20)
             await principal.check()
             with policy.store.guard_binding(owner, row):
                 return response
         finally:
             active_read.reset(token)
+
+    async def _read_cold_worker_history(self, policy, owner, row, read, envelope):
+        from jiuwenswarm.server.front.protocol import CONNECTION_ROLE_HEADER, CONNECTION_ROLE_RPC
+        from websockets.exceptions import WebSocketException
+
+        # A control GET for the captured physical ID is sufficient. Calling ensure or
+        # registering a normal gateway connection would change executor/push ownership.
+        instance_id = row["instance_id"]
+        info = await self._yuanrong.get_agent_info(instance_id)
+        if not policy.matches_observed_instance(row, info):
+            raise RuntimeError("observed instance unavailable")
+        client = self._ws_client_factory()
+        try:
+            policy.configure_observer_transport(client, owner, row, read)
+            uri = self._agent_ws_url(instance_id, policy.agent_server_port)
+            headers = apply_trace_header({CONNECTION_ROLE_HEADER: CONNECTION_ROLE_RPC})
+            try:
+                await client.connect(uri, extra_headers=headers)
+            except TypeError as exc:
+                # A transport that cannot carry the role header must not reconnect as a primary Gateway.
+                raise RuntimeError("observed instance RPC handshake unavailable") from exc
+            if not client.server_ready:
+                raise RuntimeError("observed instance transport unavailable")
+            return await client.send_request(envelope, timeout=20)
+        except WebSocketException as exc:
+            raise RuntimeError("observed instance transport unavailable") from exc
+        finally:
+            await client.disconnect()
 
     async def send_existing_request(self, envelope, *, expected_instance_id, timeout=None):
         """Use the original transport without creating or reclaiming an instance."""
