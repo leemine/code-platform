@@ -201,7 +201,7 @@ export class WorkbenchRooms {
         const operation = key('dispatch-room-checklist', room.id, actor, membership, id)
         return this.checklists.send(room, actor, membership, id, (text, evidence) =>
           openTicket({ owner: actor, operation_id: operation, topic_id: operation, text, evidence },
-            { roomId: room.id, project, membership, newOnly: true }))
+            { roomId: room.id, project, membership, newOnly: true, scopedWorkspace: true }))
       }
       return this.checklists.dispatch(room, actor, membership, Id.parse(params.action), data)
     }
@@ -227,7 +227,7 @@ export class WorkbenchRooms {
     if (method === 'workbench_room_route') {
       const id = z.uuid().parse(params.operation_id)
       return openTicket({ owner: actor, topic_id: id, operation_id: id, text: Body.parse(params.text), execution: params.execution },
-        { roomId: room.id, project, membership: this.membership(room, actor) })
+        { roomId: room.id, project, membership: this.membership(room, actor), ...(params.scoped_workspace === true && {scopedWorkspace:true}) })
     }
     if (method === 'workbench_room_share_summary') return this.reports.shareSummary(room, actor, params)
     if (method === 'workbench_room_pm_request') {

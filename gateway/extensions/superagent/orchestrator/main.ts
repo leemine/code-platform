@@ -27,7 +27,7 @@ const Expert = z.object({
 const Execution = z.object({ mode: z.enum(['single', 'team']), expert: Expert.optional(),
   dispatchMode: z.enum(['autonomous', 'scheduled']).optional(), group: z.literal(true).optional() }).strict()
 type Execution = z.infer<typeof Execution>
-type RoomScope = { roomId: string, project: string, membership: string, newOnly?: boolean }
+type RoomScope = { roomId: string, project: string, membership: string, newOnly?: boolean, scopedWorkspace?: boolean }
 type RequestRecord = { roomScope?: RoomScope, owner: string, triggerId: string, ticketId?: string, digest: string,
   explicitFollow?: boolean, topicId?: string, citation?: unknown, execution?: Execution, mention?: string }
 type Topic = { owner: string, triggerId: string }
@@ -317,7 +317,7 @@ function claim(kind: string, authorizedOwners?: Set<string>) {
     const originRequest = store.get<RequestRecord>('request', ticket.origin.triggerId)
     const personalTrial = Boolean(store.get('personal-trial-origin', ticket.id))
     const memberRoom = roomScope && store.get<{ owner: string }>('workbench-room', roomScope.roomId)?.owner !== owner
-    const workspace = personalTrial ? 'personal' : memberRoom ? 'room' : undefined
+    const workspace = personalTrial ? 'personal' : (memberRoom || roomScope?.scopedWorkspace) ? 'room' : undefined
     const execution = store.get<RequestRecord>('request', operation.triggerId ?? ticket.origin.triggerId)?.execution
       ?? (workspace ? originRequest?.execution : undefined)
     if (kind === 'stop') {

@@ -758,6 +758,7 @@ class WorkbenchAPI:
         data = await self.tickets._body(request, RoomRoute)
         return await self.tickets._call("workbench_room_route", actor, room_id=room_id,
                                         operation_id=str(data.id), text=data.text,
+                                        **({"scoped_workspace": True} if self._checklists_enabled(room_id) else {}),
                                         **self.execution(WorkbenchInput(id=data.id, projectId=PROJECT,
                                                                        text=data.text, expertId=data.expertId)))
 

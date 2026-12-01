@@ -22,7 +22,7 @@ interface PmView {
   decisionCurrent?: boolean, sourceMessageId?: string, requestedBy?: string, reportAt?: string,
   summary?: string, question?: string, plan?: z.infer<typeof Plan>
 }
-export type OpenTicket = (params: Params, scope?: {roomId: string, project: string, membership: string, newOnly?: boolean}) => { id: string, ticket?: { id: string } }
+export type OpenTicket = (params: Params, scope?: {roomId: string, project: string, membership: string, newOnly?: boolean, scopedWorkspace?: boolean}) => { id: string, ticket?: { id: string } }
 export interface DraftTicket {
   code?: string, title: string, text: string, execution: unknown, evidence?: unknown, expertId?: string, dependencies: number[]
 }

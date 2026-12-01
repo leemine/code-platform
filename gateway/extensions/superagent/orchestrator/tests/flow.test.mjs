@@ -1071,3 +1071,19 @@ test('monthly member nomination is public, owner authorized, idempotent and boun
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test('pilot room owner uses the scoped Code workspace when their account does not own the configured Gateway project',async () => {
+  const folder = await mkdtemp(join(tmpdir(),'room-checklist-owner-'));
+  const side = await open(join(folder,'state.db'));
+  try {
+    const room = await side.call('workbench_room_create',{owner:'bob',operation_id:'mine',title:'Owned room'});
+    await side.call('workbench_room_route',{room_id:room.id,owner:'bob',operation_id:randomUUID(),
+      text:'Run checks on the new room task',scoped_workspace:true,execution:profile('w-review')});
+    const job = await side.call('claim',{kind:'worker'});
+    assert.equal(job.workspace,'room');
+    assert.equal(job.modelRoom,room.id);
+  } finally {
+    await side.close();
+    await rm(folder,{recursive:true,force:true});
+  }
+});
