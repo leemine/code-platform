@@ -316,7 +316,10 @@ class SessionAdapter(GatewayAdapter):
         sid = sid.strip()
         try:
             # cache_bust=True 强制读盘，跨进程（Gateway 读 / AgentServer 写）拿最新
-            meta = get_session_metadata(sid, cache_bust=True)
+            if "inspect_operation" in params:
+                meta = get_session_metadata(sid, cache_bust=True, enable_writeback=False)
+            else:
+                meta = get_session_metadata(sid, cache_bust=True)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[SessionAdapter] session.get_metadata failed: %s", exc)
             return build_error_response(request, str(exc), code="INTERNAL_ERROR")
@@ -324,6 +327,11 @@ class SessionAdapter(GatewayAdapter):
             return build_error_response(
                 request, "session not found", code="NOT_FOUND"
             )
+        if "inspect_operation" in params:
+            from jiuwenswarm.server.runtime.session.operation_review import inspect_operation
+            review = await asyncio.to_thread(inspect_operation, meta, request.user_id, sid,
+                                             params.get("project_id"), params["inspect_operation"])
+            meta = {**meta, "operationReview": review}
         return AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,

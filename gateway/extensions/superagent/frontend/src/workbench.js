@@ -728,6 +728,10 @@ __def('js/workbench-live.js', function (exports, __req) {
       || '<div class="mp-foot">没有可提醒的成员</div>';
   }
 
+  function reviewLink(ticket) {
+    return ticket?.reviewEnabled ? `<a class="q" href="index.html?ticket=${encodeURIComponent(ticket.id)}">处置待核实工单 · ${esc(ticket.title)}</a>` : '';
+  }
+
   function roomDispatchStatus() {
     const checklistButton = projectRoom?.checklistsEnabled
       ? '<button type="button" class="q" data-wb="room-checklists">引用验收清单</button>' : '';
@@ -737,10 +741,15 @@ __def('js/workbench-live.js', function (exports, __req) {
       .sort((left, right) => right.messages[0].at.localeCompare(left.messages[0].at))[0];
     const button = '<button type="button" class="q" data-wb="dispatch-room-task">请 AI 办事</button>' + checklistButton;
     if (!entry) return '<div class="quick-row">' + button + '</div>';
+    const needingReview = new Map();
+    for (const item of rooms.values()) {
+      if (item.groupDispatch?.roomId === projectRoom.id && item.groupDispatch.actor === roomActor && item.ticket?.uncertain)
+        needingReview.set(item.ticket.id, reviewLink(item.ticket));
+    }
     const { action, state, summary } = entry.groupDispatch;
     const label = { attach: '续办群工单', accept: '新建群工单', ignore: '无需派工', uncertain: '派工状态待确认' }[action] || '正在派工';
     const status = { ready: '已完成', failed: '执行失败', blocked: '等待处理' }[state];
-    return `<div class="quick-row">${button}<details data-testid="group-dispatch-result">
+    return `<div class="quick-row">${button}${Array.from(needingReview.values()).join('')}<details data-testid="group-dispatch-result">
       <summary>我最近提交的任务 · ${esc(label)} ${esc(entry.ticket?.id || '')} ${esc(status || '')}</summary>
       <div>${esc(entry.messages[0].text)}</div>
       ${summary ? `<div>${esc(summary)}</div>` : ''}
@@ -833,6 +842,7 @@ __def('js/workbench-live.js', function (exports, __req) {
         <option value="">请选择</option>
         ${(catalog?.experts ?? []).filter(expert => expert.executable).map(expert => `<option value="${esc(expert.id)}"${expert.id === selectedExpert ? ' selected' : ''}>${esc(expert.name)} · ${esc(expert.skill)}</option>`).join('')}
       </select></label>`}
+      ${reviewLink(active?.ticket)}
       ${active?.artifact?.share ? '<button class="q" data-wb="share-trial">选取摘要发回协作室</button>' : ''}
       ${!selectedThread && catalog?.nativeTeam ? '<button class="q" data-wb="team">指派 Team</button>' : ''}
       ${!selectedThread && catalog?.nativeGroup ? '<button class="q" data-wb="group">新建 Team 协作会话</button>' : ''}

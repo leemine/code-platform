@@ -108,3 +108,9 @@ Enable a pilot room in `checklist_rooms` after enabling its receipt and scoped t
 To enable execution templates, add a checklist-enabled room ID to `execution_template_rooms`. In the room checklist picker, the owner can turn a published version into a template with named inputs, ordered steps, a single agent, a configured expert or Native Team, and a reviewer role. Members fill in the inputs, select an eligible reviewer and preview the checks. Confirmation creates a new room ticket. Retrying the same confirmation returns the original dispatch. A pending draft can resume when its executor is available. The selected reviewer sees the Worker delivery summary and signs the displayed version. A newer report requires another review. The human signature is recorded separately from Native Team’s internal review.
 
 A named template preview shows the selected expert’s display name. After delivery, the Worker summary and published room receipt show the expert and profile version for that result. An assistance receipt identifies its own expert. For a retired profile with no matching directory entry, the receipt displays the recorded expert ID and version.
+
+### Review an uncertain ordinary ticket
+
+Open the affected ticket from its Workbench topic or room and inspect the latest confirmed report alongside the specific request awaiting confirmation. The owner can send a fresh instruction on the same single-agent Code ticket and Worker session when that exact input has a durable error boundary without intervening activity. Incomplete evidence, unsupported Workers, and ambiguous effects leave the stop action available. Stopping uncertain assistance after the primary delivery preserves that delivery. Reviewing, continuing, and stopping a ticket do not publish room receipts.
+
+Add the pilot room ID to `superagent.ticket_review_rooms`. The list defaults to empty and accepts only receipt-enabled rooms.

@@ -41,6 +41,7 @@ const store = new Store(process.argv[2]!)
 const scope = { scope: () => ({ listened: true as const, observed: false }) }
 const projectRooms = new WorkbenchRooms(store, code => { throw new Refusal(code) })
 let members: string[] = []
+let reviewRooms = new Set<string>()
 let configured = false
 
 const engine = new Engine({
@@ -99,17 +100,87 @@ function ticketOperations(id: string) {
   return store.list<Operation>('operation').filter(operation => operation.ticketId === id)
 }
 
+function canReview(ticket: Ticket, scope?: RoomScope) {
+  return Boolean(scope && reviewRooms.has(scope.roomId)
+    && store.get<string>('workbench-ticket-room', ticket.id) === scope.roomId
+    && projectRooms.currentMembership(scope, ticket.mandate.actor.id))
+}
+
+function reviewTicket(params: Args) {
+  const owner = user(params.owner)
+  const ticket = ownedTicket(Identifier.parse(params.ticket_id), owner)
+  const scope = store.get<RequestRecord>('request', ticket.origin.triggerId)?.roomScope
+  if (scope && (scope.project !== params.project_scope || !projectRooms.currentMembership(scope, owner))) throw new Refusal('FORBIDDEN')
+  if (!canReview(ticket, scope)) throw new Refusal('NOT_FOUND')
+  const ops = ticketOperations(ticket.id)
+  const pending = ops.filter(op => op.state === 'uncertain')
+  const op = pending.length === 1 ? pending[0] : undefined
+  const binding = op?.kind === 'assist' ? store.get<Binding>('assist_binding', op.id) : store.get<Binding>('binding', ticket.id)
+  const roomId = store.get<string>('workbench-ticket-room', ticket.id)
+  const room = roomId && store.get<Room>('workbench-room', roomId)
+  const origin = store.get<RequestRecord>('request', ticket.origin.triggerId)
+  const specialized = room && (projectRooms.monthlyPm(room, ticket.id) || room.tickets?.some(t => t.ticketId === ticket.id))
+  const validBinding = binding?.owner === owner && binding.project === params.project_scope
+    && store.get('session_ticket', binding.session_id) === ticket.id
+  const eligible = Boolean(validBinding && op && !specialized && (!roomId || roomId === scope?.roomId)
+    && !ticket.ended && latestAssignment(ticket)?.id === op.assignmentId && ['start', 'deliver'].includes(op.kind)
+    && !origin?.execution?.group && origin?.execution?.mode !== 'team'
+    && !ops.some(other => other.id !== op.id && other.state !== 'done'))
+  const previous = ops.flatMap(item => {
+    const at = item.confirmedAt ?? item.report?.at
+    const state = item.confirmedTerminal === 'error' ? 'failed' : item.report?.state
+    return at && state ? [{ id: item.id, kind: item.kind, state, at }] : []
+  }).sort((a, b) => b.at.localeCompare(a.at))[0]
+  return { ticket, op, scope, review: {
+    previous,
+    pending: pending.map(item => ({ id: item.id, kind: item.kind })),
+    session: validBinding ? binding!.session_id : undefined,
+    project: validBinding ? binding!.runtimeProject ?? binding!.project : undefined,
+    eligible,
+  } }
+}
+
+function resolveReview(params: Args, commit: boolean) {
+  const { ticket, op, scope, review } = reviewTicket(params)
+  const command = Identifier.parse(params.operation_id)
+  const attempt = Identifier.parse(params.attempt_id)
+  const text = Text.parse(params.text)
+  const token = key('ticket-review', ticket.mandate.actor.id, command)
+  const payload = key(ticket.id, attempt, text)
+  const prior = store.get<{payload: string, request: string}>('ticket-review', token)
+  if (prior) {
+    if (prior.payload !== payload) throw new Refusal('CONFLICT')
+    return { accepted: true, request: prior.request }
+  }
+  if (!op || attempt !== op.id || !review.eligible) throw new Refusal('EXECUTION_UNCERTAIN')
+  if (!commit) return review
+  if (params.session !== review.session || params.project !== review.project) throw new Refusal('EXECUTION_UNCERTAIN')
+  // A confirmed failed input reached the original Worker. Never queue that input again.
+  if (op.kind === 'deliver') {
+    engine.inputsDelivered(ticket.id, op.assignmentId!, op.inputIds ?? [])
+    engine.inputsRead(ticket.id, op.inputIds ?? [])
+  }
+  engine.turnEnded(ticket.id, op.assignmentId!)
+  store.put('operation', op.id, { ...op, state: 'done', confirmedTerminal: 'error', confirmedAt: new Date().toISOString(), followup: command })
+  const result = receive({owner: ticket.mandate.actor.id, ticket_id: ticket.id,
+    operation_id: key('review-follow', op.id, command), text}, true, scope)
+  store.put('ticket-review', token, {payload, request: result.id})
+  return { accepted: true, request: result.id }
+}
+
 function projection(ticket: Ticket) {
   const operations = ticketOperations(ticket.id)
   const binding = store.get<Binding>('binding', ticket.id)
   const stop = operations.findLast(operation => operation.kind === 'stop')
-  const execution = store.get<RequestRecord>('request', ticket.origin.triggerId)?.execution
+  const origin = store.get<RequestRecord>('request', ticket.origin.triggerId)
+  const execution = origin?.execution
+  const uncertain = operations.some(operation => operation.state === 'uncertain')
   return {
     id: ticket.id, trialRoom: store.get<string>('personal-trial-origin', ticket.id), title: ticket.title, stage: ticketStage(ticket), outcome: ticket.ended?.outcome,
     assignments: ticket.assignments, attention: ticket.attention, session_id: binding?.session_id,
     report: latestAssignment(ticket)?.report, ended: ticket.ended,
-    uncertain: operations.some(operation => operation.state === 'uncertain'),
-    stop: stop?.state,
+    uncertain, reviewEnabled: uncertain && canReview(ticket, origin?.roomScope) || undefined,
+    stop: stop?.state, stopAssistanceOnly: stop?.stopAssistIds ? true : undefined,
     executionMode: execution?.mode ?? 'single',
     group: execution?.group,
     expertId: execution?.expert?.id,
@@ -321,8 +392,11 @@ function claim(kind: string, authorizedOwners?: Set<string>) {
     const execution = store.get<RequestRecord>('request', operation.triggerId ?? ticket.origin.triggerId)?.execution
       ?? (workspace ? originRequest?.execution : undefined)
     if (kind === 'stop') {
-      if (all.some(item => item.ticketId === ticket.id && item.kind === 'assist' && item.state === 'claimed'
+      const targets = operation.stopAssistIds ? all.filter(item => operation.stopAssistIds!.includes(item.id)) : all
+      if (targets.some(item => item.ticketId === ticket.id && item.kind === 'assist' && item.state === 'claimed'
           && !store.get('assist_binding', item.id))) continue
+      if (targets.some(item => item.ticketId === ticket.id && item.kind === 'assist' && item.state === 'uncertain'
+          && !store.get('assist_binding', item.id))) { settle(operation, 'uncertain'); continue }
       if (!binding) {
         const start = all.find(item => item.ticketId === ticket.id && item.kind === 'start'
           && ['claimed', 'uncertain'].includes(item.state))
@@ -330,12 +404,12 @@ function claim(kind: string, authorizedOwners?: Set<string>) {
         if (start) continue
       }
       settle(operation, 'claimed')
-      const assistance = all.filter(item => item.ticketId === ticket.id && item.kind === 'assist' && item.state === 'claimed')
+      const assistance = targets.filter(item => item.ticketId === ticket.id && item.kind === 'assist' && ['claimed', 'uncertain'].includes(item.state))
         .flatMap(item => {
           const associated = store.get<Binding>('assist_binding', item.id)
           return associated ? [{ id: item.id, session_id: associated.session_id }] : []
         })
-      return { ...operation, owner, execution, assistance, session_id: binding?.session_id }
+      return { ...operation, owner, execution, assistance, session_id: operation.stopAssistIds ? undefined : binding?.session_id }
     }
     if (all.some(item => item.ticketId === ticket.id && item.id !== operation.id
       && ['start', 'deliver', 'assist'].includes(item.kind) && ['claimed', 'uncertain'].includes(item.state))) continue
@@ -432,6 +506,7 @@ function dispatch(method: string, params: Args) {
   if (method === 'initialize') {
     if (configured) throw new Refusal('ALREADY_CONFIGURED')
     members = z.array(Identifier).min(1).parse(params.members)
+    reviewRooms = new Set(z.array(Identifier).default([]).parse(params.review_rooms))
     for (const operation of store.list<Operation>('operation')) {
       if (operation.state !== 'claimed') continue
       if (operation.kind === 'route') settle(operation, 'queued')
@@ -442,6 +517,8 @@ function dispatch(method: string, params: Args) {
   }
   if (!configured) throw new Refusal('NOT_CONFIGURED')
   if (method === 'submit' || method === 'follow') return receive(params, method === 'follow')
+  if (method === 'ticket_review') return reviewTicket(params).review
+  if (method === 'review_prepare' || method === 'review_continue') return resolveReview(params, method === 'review_continue')
   if (method === 'managed_session') {
     return projection(boundTicket(Identifier.parse(params.session_id), user(params.owner)))
   }
@@ -487,9 +564,15 @@ function dispatch(method: string, params: Args) {
   if (method === 'cancel') {
     const ticket = ownedTicket(Identifier.parse(params.ticket_id), user(params.owner))
     if (!ticket.ended) engine.stopTicket(ticket.id)
-    else if (ticket.ended.by === 'human' && store.get<Binding>('binding', ticket.id)) {
-      const stop = ticketOperations(ticket.id).findLast(item => item.kind === 'stop')
+    else {
+      const ops = ticketOperations(ticket.id)
+      const stop = ops.findLast(item => item.kind === 'stop')
       if (stop?.state === 'uncertain') settle(stop, 'queued')
+      else if (ticket.ended.by !== 'human' && canReview(ticket, store.get<RequestRecord>('request', ticket.origin.triggerId)?.roomScope)) {
+        const ids = ops.filter(item => item.kind === 'assist' && item.state === 'uncertain').map(item => item.id)
+        if (ids.length) store.queue({ id: key('stop-assistance', ticket.id, ...ids),
+          ticketId: ticket.id, kind: 'stop', stopAssistIds: ids })
+      }
     }
     return projection(ownedTicket(ticket.id, ticket.mandate.actor.id))
   }
@@ -508,7 +591,10 @@ function dispatch(method: string, params: Args) {
   if (method === 'stopped' && operation.kind === 'stop') {
     settle(operation)
     for (const old of ticketOperations(operation.ticketId!)) {
-      if (['start', 'deliver', 'assist'].includes(old.kind) && old.state !== 'done') settle(old)
+      if (operation.stopAssistIds && !operation.stopAssistIds.includes(old.id)) continue
+      if (['start', 'deliver', 'assist'].includes(old.kind) && old.state !== 'done') {
+        store.put('operation', old.id, { ...old, state: 'done', stoppedFrom: old.state, stoppedBy: operation.id })
+      }
     }
     return null
   }

@@ -29,6 +29,10 @@ class TicketInput(BaseModel):
     text: str = Field(min_length=1, max_length=12000)
 
 
+class ReviewInput(TicketInput):
+    attempt_id: str = Field(min_length=1, max_length=160)
+
+
 class Answer(BaseModel):
     model_config = ConfigDict(extra="forbid")
     question: str = Field(max_length=1000)
@@ -56,6 +60,7 @@ class TicketAPI:
             HTTPRouteContribution(PREFIX + "/tickets", self.tickets, ("GET", "POST")),
             HTTPRouteContribution(PREFIX + "/tickets/{ticket_id}", self.detail),
             HTTPRouteContribution(PREFIX + "/tickets/{ticket_id}/follow", self.follow, ("POST",)),
+            HTTPRouteContribution(PREFIX + "/tickets/{ticket_id}/review", self.review, ("GET", "POST")),
             HTTPRouteContribution(PREFIX + "/tickets/{ticket_id}/stop", self.stop, ("POST",)),
             HTTPRouteContribution(PREFIX + "/tickets/{ticket_id}/interactions/{interaction_id}/answer",
                                   self.answer, ("POST",)),
@@ -148,6 +153,40 @@ class TicketAPI:
         owner = await self._owner(request)
         data = await self._body(request, TicketInput)
         return await self._call("follow", owner, ticket_id=request.path_params["ticket_id"], **data.model_dump())
+
+    async def review(self, request: Request):
+        owner = await self._owner(request)
+        params = {"ticket_id": request.path_params["ticket_id"], "project_scope": self.plugin.settings["project_id"]}
+        submit = request.method == "POST"
+        if submit:
+            data = await self._body(request, ReviewInput)
+            params.update(data.model_dump())
+        info = await self._call("review_prepare" if submit else "ticket_review", owner, **params)
+        if info.get("accepted"):
+            return info
+        pending = info["pending"]
+        proof = None
+        if len(pending) == 1 and info.get("session") and info.get("project"):
+            from gateway.extensions.superagent.platform_executor import PlatformExecutionError
+            try:
+                proof = await self.plugin.executor.review_worker_operation(
+                    owner, info["session"], info["project"], pending[0]["id"])
+            except (PlatformExecutionError, OSError, TimeoutError):
+                pass
+        if await self._owner(request) != owner:
+            raise HTTPException(403, detail="ACCOUNT_CHANGED")
+        allowed = bool(info["eligible"] and proof and proof["confirmedFailed"])
+        if submit:
+            if not allowed:
+                raise HTTPException(409, detail="EXECUTION_UNCERTAIN")
+            return await self._call("review_continue", owner, **params, session=info["session"], project=info["project"])
+        # Revalidate membership and the attempt after the asynchronous Worker read.
+        current = await self._call("ticket_review", owner, **params)
+        if current != info:
+            raise HTTPException(409, detail="EXECUTION_UNCERTAIN")
+        return JSONResponse({"previous": info.get("previous"), "pending": pending, "session": info.get("session"),
+                             "lastEvent": proof.get("lastEvent") if proof else None, "canContinue": allowed},
+                            headers={"Cache-Control": "no-store"})
 
     async def stop(self, request: Request):
         owner = await self._owner(request)

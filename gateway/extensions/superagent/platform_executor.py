@@ -121,6 +121,17 @@ class PlatformExecutor:
             raise PlatformExecutionError("CODE_MODE_UNCONFIRMED")
         return session, directory
 
+    async def review_worker_operation(self, owner, session, project, operation):
+        meta = await self._request(ReqMethod.SESSION_GET_METADATA, f"superagent-review-{uuid4().hex}", owner,
+                                   {"session_id": session, "project_id": project, "enable_writeback": False,
+                                    "inspect_operation": operation}, session)
+        review = meta.get("operationReview") or {}
+        if (meta.get("user_id") != owner or meta.get("project_id") != project or meta.get("session_id") != session
+                or review.get("operation") != operation or review.get("session") != session):
+            return None
+        return {"lastEvent": review.get("lastEvent"), "confirmedFailed": review.get("confirmedFailed") is True
+                and meta.get("is_processing") is not True and meta.get("status") != "processing"}
+
     async def worker_history(self, viewer, owner, session_id, *, grant_id, cursor=None, limit=50, runtime_project=None):
         from gateway.extensions.superagent.observed_history import ObservedHistoryError, worker_page
         try:
