@@ -10,7 +10,7 @@ from gateway.extensions.superagent import workbench
 
 @pytest.fixture
 def workbench_catalog_assets(tmp_path, monkeypatch):
-    vendor = Path(workbench.__file__).parent / "frontend" / "vendor" / "workbench"
+    vendor = Path(__file__).resolve().parents[1] / "frontend" / "vendor" / "workbench"
     for name in ("business-catalog.json", "experts.json"):
         copyfile(vendor / name, tmp_path / name)
     sample = {"asset": {"title": "Fixture", "revisionId": "1", "sectionId": "section", "body": "Fixture rule"},
