@@ -10,6 +10,7 @@ const { build } = require('esbuild')
 const read = path => readFile(new URL(path, root), 'utf8')
 const out = new URL('dist/', root)
 await mkdir(out, { recursive: true })
+await copyFile(new URL("src/loan-callback-v1.html", root), new URL("loan-callback-v1.html", out))
 const manifest = JSON.parse(await read('vendor/SOURCE.json'))
 for (const [path, hash] of Object.entries(manifest.sha256)) {
   const bytes = await readFile(new URL('vendor/' + path, root))

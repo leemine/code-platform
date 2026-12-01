@@ -82,3 +82,7 @@ files: [gateway/extensions/superagent/extension.py, gateway/extensions/superagen
 登录态 GET `/api/superagent/v1/workbench/projects/{room_id}/tickets/{ticket_id}/deliverables/{version}` 返回该工单当前可读的交付。房主和裁定人可读待验稿，普通成员仅可读已签稿，过时或无权读取的版本返回 404。房主响应可以带原生 sessionId。签认提交 ticketId、报告 version 和 artifactVersion。过期、正在续办或清单存在冲突时返回 409。成功签认幂等。月榜归档引用和 archive-v1 章节指向首次采纳的版本。
 
 月度归档索引返回实际章节标题和固定版本。章节读取复核登录账号、房间成员资格和资产修订；签认人、时间取自已存签认。前端使用返回的工单 ID 和版本打开只读产物。纯摘要章节保留原文，缺少月度属性的历史房间继续使用原资产入口。
+
+### 已签原型的补充演练
+
+成员从房间和月度归档的同一原型预览发现补充版本。Gateway 用 `loan_callback_sources` 将房间绑定到完整的已签原型摘要；只有已归档、采用逐笔通知口径并匹配此签认的房间提供 v1。原交付读取与原归档引用保持既有语义。补充集合挂在原交付网址的 `/supplements` 下。创建演练的 POST 使用客户端 UUID 对同一成员幂等，后续所有操作重新校验成员、签认、配置与演练归属。每个演练保存自己的回调流水和独立 MockSender 回执。演练只使用固定的 A、B 合成样例，发送重试不会产生第二笔入账。
