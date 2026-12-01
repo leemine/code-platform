@@ -199,11 +199,15 @@ def prepare_execution_input(adapter, request, inputs, *, config=None,
     saved = _worker_metadata(adapter, request, path)
     # One catalog instance pins resolution and the owned service's configuration.
     catalog = ModelCatalog(config) if policy.require_model or policy.include_model_catalog else None
-    model = resolve_model(request, catalog=catalog,
-                          strip_agentos_max_tokens=policy.strip_agentos_max_tokens) if policy.require_model else None
+    host_resolver = getattr(adapter, "resolve_host_model_reference", None)
+    host_model = host_resolver((request.params or {}).get("model_selection") or saved.get("model_selection")) if host_resolver else None
+    model = host_model or (resolve_model(request, catalog=catalog,
+                          strip_agentos_max_tokens=policy.strip_agentos_max_tokens) if policy.require_model else None)
     models = ()
     settings = {}
-    if policy.include_model_catalog:
+    if host_model is not None:
+        models = (host_model,)
+    elif policy.include_model_catalog:
         resolver = model_resolver(catalog, strip_agentos_max_tokens=policy.strip_agentos_max_tokens)
         models = tuple(resolver.resolve(ModelSelection(type="model", id=item["model_id"]))
                        for item in catalog.list_public_models())

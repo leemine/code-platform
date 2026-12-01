@@ -88,7 +88,7 @@ class PlatformExecutor:
                 "persist_session": True,
                 "create_token": create_token,
                 "title": title,
-                "model_selection": self.model_selection,
+                "model_selection": (execution or {}).get("managedModel", self.model_selection),
             },
             timeout=150,
         )
@@ -181,7 +181,7 @@ class PlatformExecutor:
                 **permissions,
                 **({"skills": expert["skills"]} if expert else {}),
                 **({"agent_template_name": expert["template"]} if expert and expert.get("template") else {}),
-                "model_selection": self.model_selection,
+                "model_selection": (execution or {}).get("managedModel", self.model_selection),
                 "supports_user_interaction": True,
             },
             stream=True,

@@ -59,6 +59,11 @@ def load(provider: str, session_id: str, directory: str) -> dict | None:
             data["shared_provider"] is not True or provider != "opencode" or data["version"] != 2
         ):
             raise ValueError("Invalid shared OpenCode binding")
+        if "workbench_model" in data:
+            from gateway.common.worker_model_reference import reference
+            if (provider != "opencode" or data["version"] != 1
+                    or reference({"type": "model", "id": data["workbench_model"]}) is None):
+                raise ValueError("Invalid managed Worker recovery model")
         if data["version"] == 1:
             if not isinstance(native_id, str) or not native_id:
                 raise ValueError("Invalid native session ID")
@@ -73,7 +78,7 @@ def load(provider: str, session_id: str, directory: str) -> dict | None:
 
 def save(provider: str, session_id: str, *, root: Path | None, directory: str,
          native_id: str | None, model_revision: str, settings_revision: str,
-         permission: str, shared_provider: bool = False) -> None:
+         permission: str, shared_provider: bool = False, workbench_model: str | None = None) -> None:
     remote = root is None
     if remote and (provider != "opencode" or permission != "default"):
         raise ValueError("Only default-profile OpenCode supports a remote session binding")
@@ -87,6 +92,8 @@ def save(provider: str, session_id: str, *, root: Path | None, directory: str,
             "settings_revision": settings_revision, "permission": permission}
     if root is not None:
         data["root"] = str(_root(provider, str(root)))
+    if workbench_model is not None:
+        data["workbench_model"] = workbench_model
     if shared_provider:
         if not remote:
             raise ValueError("Only remote OpenCode can use a shared Provider")

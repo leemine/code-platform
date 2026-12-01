@@ -63,6 +63,17 @@ On a directly attached shared host, configure the existing `JIUWENSWARM_APPLICAT
 
 In an enabled room, enter a task in the group composer and click **请 AI 办事**. The room Router can create a ticket, continue one of your existing tickets in that room, or skip dispatch. Expand your latest submission to see its ticket ID and the Worker result for that request, including after a page reload. Enter and Send still deliver ordinary group messages. Share a deliverable with other members through room receipts.
 
+### Granting a pilot room access to a Gateway model
+
+Configure an existing OpenAI-compatible HTTPS model on the dedicated Gateway. In `superagent.worker_model`, set `model_id` to its catalog ID, `rooms` to a subset of `scoped_trial_rooms`, and `grants_file` to an absolute, operator-controlled Gateway path. The file maps room IDs to authenticated account IDs.
+
+```json
+{"<room-id>": ["<actor-id>"]}
+```
+
+A room task or personal trial uses the account's session-owned `opencode-direct` service. Each upstream request checks the authenticated account, instance binding, claimed ticket operation, Worker session, room membership and operator grant. Only the Gateway holds the upstream credential. Replace the grant file atomically to revoke subsequent calls. A response already in progress may finish. Receipt history has its own read grant.
+
+Workers need Linux x86-64 or arm64, Landlock ABI 3 or later, and the instance credential directory shared with the Gateway. The Code CLI and its children run with separate writable project and runtime directories and a read-only allowlist for system dependencies. Startup fails if confinement cannot be applied. New managed sessions retain their ticket and native session on continuation. For a member-by-member rollout, set `canary_actors` to the project account IDs whose Workers are ready. Omitting it enrolls every account in the configured rooms. The grant file still controls each model call. Historical Code sessions can move to the managed model only after the Gateway confirms the exact saved provider binding. A mismatch stops the turn before dispatch to OpenCode.
 
 ### Product-line and monthly-release rooms
 

@@ -348,7 +348,7 @@ function claim(kind: string, authorizedOwners?: Set<string>) {
       ...(item?.expertId && operation.kind === 'start' ? { roomTicketTitle: item.title,
         roomExpertName: room.configuration?.experts.find(e => e.id === item.expertId)?.name } : {}),
       ...operation, inputIds, owner, session_id: binding?.session_id, project_dir: binding?.project_dir,
-      execution, workspace, runtimeProject: store.get<Binding>('binding', ticket.id)?.runtimeProject,
+      execution, workspace, modelRoom: roomScope?.roomId ?? store.get<string>('personal-trial-origin', ticket.id), runtimeProject: store.get<Binding>('binding', ticket.id)?.runtimeProject,
       title: ticket.title,
       instruction: operation.kind === 'assist' ? 'Provide scoped expert assistance for the existing Ticket.' : ticket.execution?.assignment, original: origin?.text,
       reference: origin && store.get<string>('reference', origin.id), inputs,
@@ -514,6 +514,15 @@ function dispatch(method: string, params: Args) {
     return null
   }
   const ticket = activeTicket(operation)
+  if (method === 'worker_model_allowed') {
+    if (!ticket || !['start', 'deliver', 'assist'].includes(operation.kind) || ticket.mandate.actor.id !== params.owner) return false
+    const scope = store.get<RequestRecord>('request', ticket.origin.triggerId)?.roomScope
+    const room = scope?.roomId ?? store.get<string>('personal-trial-origin', ticket.id)
+    const binding = operation.kind === 'assist' ? store.get<Binding>('assist_binding', operation.id) : store.get<Binding>('binding', ticket.id)
+    if (!room || room !== params.room_id || !binding || binding.session_id !== params.session_id || binding.project !== params.project_scope) return false
+    if (scope) return projectRooms.currentMembership(scope, ticket.mandate.actor.id)
+    return projectRooms.isMember(room, binding.project, ticket.mandate.actor.id)
+  }
   if (method === 'dispatchable' && ['start', 'deliver', 'assist'].includes(operation.kind)) {
     const scope = ticket && store.get<RequestRecord>('request', ticket.origin.triggerId)?.roomScope
     if (!ticket || (scope && !projectRooms.currentMembership(scope, ticket.mandate.actor.id))) {
