@@ -1669,13 +1669,26 @@ class TeamManager:
                     "model_client_config": dict(login_model_entry["model_client_config"]),
                     "model_request_config": {"model": managed.model_name},
                 }
+            # A resumed native member can have no persisted model reference. Core
+            # rebinds that member to the current transport via a unified Team pool.
+            from openjiuwen.agent_teams.models.pool import IntelliRouterConfig, IntelliRouterDeployment
+
+            router = IntelliRouterConfig(
+                deployments=[IntelliRouterDeployment(
+                    model_name=managed.model_name,
+                    provider="openai",
+                    api_base=worker_bridge.url,
+                    api_key=worker_bridge.password,
+                )],
+                num_retries=0,
+                timeout=120,
+            )
             for member in spec_dict.get("predefined_members", []):
-                member["model_name"] = managed.model_name
+                member["model_name"] = "*"
             spec_dict["model_router"] = spec_dict["model_intelli_router"] = None
-            spec_dict["leader"]["model_name"] = managed.model_name
-            spec_dict["model_pool_strategy"] = "by_model_name"
-            spec_dict["model_pool"] = [{"model_name": managed.model_name, "api_provider": "OpenAI",
-                                        "api_base_url": worker_bridge.url, "api_key": worker_bridge.password}]
+            spec_dict["leader"]["model_name"] = "*"
+            spec_dict["model_pool_strategy"] = "intelli_router"
+            spec_dict["model_pool"] = [entry.model_dump(exclude_none=True) for entry in router.to_pool_entries()]
             return TeamAgentSpec.model_validate(spec_dict)
 
         if selection is not None and selection.type == "model_group":

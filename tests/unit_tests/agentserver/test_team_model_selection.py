@@ -676,8 +676,19 @@ def test_workbench_managed_team_uses_only_its_worker_bridge(monkeypatch):
         TeamManager._load_team_spec("session", model_selection=selected)
     bridge = SimpleNamespace(url="http://127.0.0.1:43210/v1", password="local-bridge")
     spec = TeamManager._load_team_spec("session", model_selection=selected, worker_bridge=bridge)
-    assert [(v.model_name, v.api_base_url) for v in spec.model_pool] == [("deepseek-v4.1-flash", bridge.url)]
-    assert spec.leader.model_name == "deepseek-v4.1-flash"
+    assert spec.model_pool_strategy == "intelli_router"
+    assert [v.model_name for v in spec.model_pool] == ["*"]
+    assert spec.leader.model_name == "*"
+    router = spec.model_pool[0].metadata["client"]["intelli_router"]
+    deployment, = router["deployments"]
+    assert deployment["model_name"] == "deepseek-v4.1-flash"
+    from openjiuwen.agent_teams.models.allocator import resolve_member_model
+    recovered = resolve_member_model(spec, model_name="*", model_index=0)
+    rebound = recovered.model_client_config.intelli_router.deployments[0]
+    assert rebound.api_base == deployment["api_base"] == bridge.url
+    assert rebound.model_name == deployment["model_name"]
+    assert deployment["api_key"] == bridge.password
+    assert router["num_retries"] == 0
     assert not spec.external_cli_agents
     assert spec.agents["teammate"].model.model_request_config.model_name == "deepseek-v4.1-flash"
 
