@@ -9,7 +9,7 @@ __def('js/workbench-receipts.js', function (exports, __req) {
     error: '执行错误', attachment: '附件', activity: '执行动态',
   };
 
-  function create({ api, changed, credentialError, messageId, experts, openTrial }) {
+  function create({ api, changed, credentialError, messageId, experts, openTrial, checklists }) {
     let scope;
     let dialog;
     let viewer;
@@ -191,15 +191,16 @@ __def('js/workbench-receipts.js', function (exports, __req) {
           ${esc(item.title)} · ${item.kind === 'assist' ? '协助结果' : '主执行结果'} · ${esc(item.at)}</option>`).join('')}</select>
         <button class="btn sm primary" data-receipt-action="publish"${current.mutating ? ' disabled' : ''}>发布回执</button>
         ${current.candidateCursor != null ? '<button class="btn sm ghost" data-receipt-action="more-candidates">更多候选</button>' : ''}</div>` : '';
+      const extract = receipt => current.room.checklistsEnabled ? `<button class="btn sm" data-receipt-action="extract" data-receipt-id="${esc(receipt.id)}">提炼验收清单</button>` : '';
       return `${form}${current.receipts.map(receipt => receipt.kind === 'personal-summary'
         ? `<article class="workbench-receipt-item"><strong>个人试算摘要</strong><p>${esc(receipt.summary)}</p>
-          <small>${esc(receipt.author)} · ${esc(receipt.at)}</small></article>`
+          <small>${esc(receipt.author)} · ${esc(receipt.at)}</small>${extract(receipt)}</article>`
         : `<article class="workbench-receipt-item">
         <strong>${esc(receipt.title)}</strong><small>${receipt.kind === 'assist' ? '协助结果' : '主执行结果'}</small>
         <p>${esc(receipt.summary)}</p><small>工单 ${esc(receipt.ticketId)} · ${esc(receipt.at)}</small>
         ${current.trialEnabled && experts?.().length ? `<button class="btn sm" data-receipt-action="trial" data-receipt-id="${esc(receipt.id)}">基于回执独立试算</button>` : ''}
         ${receipt.canView ? `<button class="btn sm" data-receipt-action="view" data-receipt-id="${esc(receipt.id)}">查看 Worker 会话</button>` : ''}
-        ${canManage && receipt.grantedMembers ? renderGrants(current, receipt) : ''}</article>`).join('')}
+        ${extract(receipt)}${canManage && receipt.grantedMembers ? renderGrants(current, receipt) : ''}</article>`).join('')}
         ${current.receiptCursor != null ? '<button class="btn sm ghost" data-receipt-action="more-receipts">更多已发布回执</button>' : ''}`;
     }
 
@@ -242,6 +243,11 @@ __def('js/workbench-receipts.js', function (exports, __req) {
         return;
       }
       const receipt = current.receipts.find(item => item.id === action.receiptId);
+      if (action.receiptAction === 'extract' && receipt && current.room.checklistsEnabled) {
+        close();
+        checklists.open(current.room,{kind:'receipt',id:receipt.id,version:receipt.at,excerpt:receipt.summary});
+        return;
+      }
       if (action.receiptAction === 'trial' && receipt && receipt.kind !== 'personal-summary') {
         const options = experts();
         const editor = document.createElement('form');

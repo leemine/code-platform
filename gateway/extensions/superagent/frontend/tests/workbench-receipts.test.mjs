@@ -46,7 +46,7 @@ function fixture() {
       if (url.pathname === base) return Response.json([{ id: 'alpha', title: '回执测试室' }, { id: 'beta', title: '未灰度房间' }]);
       if (url.pathname === alpha || url.pathname === base + '/beta') {
         return Response.json({ id: url.pathname.split('/').at(-1), title: '回执测试室', owner: 'alice', actor,
-          members: [{ id: 'bob', role: 'member' }], tickets: [] });
+          checklistsEnabled: Boolean(settings.checklists && url.pathname === alpha), members: [{ id: 'bob', role: 'member' }], tickets: [] });
       }
       assert.equal(options.headers['x-workbench-actor'], actor);
       if (url.pathname === alpha + '/history' || url.pathname === base + '/beta/history') return Response.json(
@@ -300,4 +300,13 @@ test('ordinary member starts a personal trial from selected receipt text and sha
   await waitFor(() => member.get('body').textContent.includes('摘要已发到协作室的群回执。'));
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(share, { operationId: 'op', version: '2026-12-01T00:00:00Z', summary: '只分享结论' });
+});
+
+test('the pilot checklist entry is independent of the private-trial and receipt flags', async t => {
+  const protocol = fixture();
+  protocol.settings.checklists = true;
+  protocol.settings.available = false;
+  const room = openWorkbench(t, protocol, 'bob');
+  await waitFor(() => room.get('[data-wb="room-checklists"]'));
+  assert.equal(room.get('[data-wb="dispatch-room-task"]'), null);
 });

@@ -100,3 +100,7 @@ When the first start has an uncertain outcome, the owner can enter a follow-up a
 ![Monthly room owner recovery control](images/monthly-pm-recovery.png)
 
 For an archived per-installment notification prototype, map its room ID to its full signed artifact digest in `superagent.loan_callback_sources`. Members open the prototype from the room or monthly archive and start a separate four-page exercise. Each launch creates a member-owned run; its URL resumes that run. The Gateway persists the simulated ledger and MockSender receipts separately from signed tickets and archives.
+
+### Room acceptance checklists
+
+Enable a pilot room in `checklist_rooms` after enabling its receipt and scoped trial settings. Members can draft checklists from published excerpts or signed archive sections. A room decider reviews and the owner enables a version for that room. Adopting selected checks saves a draft. Only explicit dispatch starts a new room task. Set `checklist_recommendation_rooms` for optional matching in the draft picker. Disabling a version stops new adoption and dispatch of pending drafts; existing acceptance records retain their version.

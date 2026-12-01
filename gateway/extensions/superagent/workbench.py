@@ -157,6 +157,12 @@ class ReceiptAccess(BaseModel):
     expectedVersion: str = Field(min_length=1, max_length=160)
 
 
+class ChecklistCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["list", "suggest", "create", "submit", "review", "return", "publish", "disable", "adopt", "discard", "send", "feedback"]
+    data: dict = Field(default_factory=dict)
+
+
 class ReceiptListPage(BaseModel):
     model_config = ConfigDict(extra="forbid")
     before: int | None = Field(default=None, ge=1, le=2**53 - 1)
@@ -358,6 +364,7 @@ class WorkbenchAPI:
             HTTPRouteContribution("/api/superagent/v1/workbench/projects/{room_id}/history", self.project_room_history),
             HTTPRouteContribution(projects + "/tickets/{ticket_id}/deliverables/{version}", self.deliverable),
             *self.loan_callbacks.routes(projects + "/tickets/{ticket_id}/deliverables/{version}"),
+            HTTPRouteContribution(projects + "/checklists", self.checklists, ("POST",)),
             HTTPRouteContribution(projects + "/receipts", self._receipt_route(self.receipts), ("GET", "POST")),
             HTTPRouteContribution(projects + "/personal-trials", self._receipt_route(self.personal_trial), ("POST",)),
             HTTPRouteContribution(projects + "/personal-result-shares", self._receipt_route(self.share_summary), ("POST",)),
@@ -603,7 +610,11 @@ class WorkbenchAPI:
                 query = monthly.RoomList.model_validate(dict(request.query_params))
             except ValidationError:
                 raise HTTPException(400, detail="BAD_REQUEST") from None
-            return await self.tickets._call("workbench_rooms", owner, **query.model_dump(exclude_defaults=True))
+            rooms = await self.tickets._call("workbench_rooms", owner, **query.model_dump(exclude_defaults=True))
+            for room in rooms:
+                if self._checklists_enabled(room["id"]):
+                    room["checklistsEnabled"] = True
+            return rooms
         data = await self.tickets._body(request, ProjectRoomInput)
         title = data.title.strip()
         if not title:
@@ -632,13 +643,48 @@ class WorkbenchAPI:
         return await self.tickets._call("workbench_room_apply", owner, room_id=room["id"],
                                         operation_id=str(operation), receipt=receipt)
 
+    def _checklists_enabled(self, room_id):
+        return room_id in self.tickets.plugin.settings.get("checklist_rooms", ())
+
+    async def checklists(self, request: Request):
+        actor = await self._room_actor(request)
+        room_id = request.path_params["room_id"]
+        if not self._checklists_enabled(room_id):
+            raise HTTPException(404, detail="NOT_FOUND")
+        body = await self.tickets._body(request, ChecklistCommand)
+
+        async def call(action, data):
+            return await self.tickets._call("workbench_room_checklist", actor, room_id=room_id, action=action, data=data)
+
+        if body.action == "suggest":
+            source = await call("source", body.data)
+            router = self.tickets.plugin.service.router
+            if not hasattr(router, "suggest_checklist"):
+                raise HTTPException(503, detail="CHECKLIST_MODEL_UNAVAILABLE")
+            try:
+                result = await router.suggest_checklist(source["excerpt"])
+            except (RuntimeError, ValueError, TimeoutError) as exc:
+                raise HTTPException(503, detail="CHECKLIST_MODEL_UNAVAILABLE") from exc
+            if await self._room_actor(request) != actor or not self._checklists_enabled(room_id):
+                raise HTTPException(404, detail="NOT_FOUND")
+            await call("source", body.data)
+        else:
+            data = body.data
+            if body.action == "list" and room_id not in self.tickets.plugin.settings.get("checklist_recommendation_rooms", ()):
+                data = {}
+            result = await call(body.action, data)
+        return JSONResponse(result, headers={"Cache-Control": "private, no-store", "Vary": "Cookie"})
+
     async def project_room(self, request: Request):
         owner = await self._room_actor(request)
         include_messages = request.query_params.get("includeMessages", "true")
         if include_messages not in {"true", "false"}:
             raise HTTPException(400, detail="BAD_REQUEST")
-        return await self.tickets._call("workbench_room", owner, room_id=request.path_params["room_id"],
-                                        include_messages=include_messages == "true")
+        room_id = request.path_params["room_id"]
+        result = await self.tickets._call("workbench_room", owner, room_id=room_id, include_messages=include_messages == "true")
+        if self._checklists_enabled(room_id):
+            result["checklistsEnabled"] = True
+        return result
 
     async def deliverable(self, request: Request):
         owner = await self._room_actor(request)
@@ -715,6 +761,7 @@ class WorkbenchAPI:
         data = await self.tickets._body(request, RoomRoute)
         return await self.tickets._call("workbench_room_route", actor, room_id=room_id,
                                         operation_id=str(data.id), text=data.text,
+                                        **({"scoped_workspace": True} if self._checklists_enabled(room_id) else {}),
                                         **self.execution(WorkbenchInput(id=data.id, projectId=PROJECT,
                                                                        text=data.text, expertId=data.expertId)))
 
@@ -829,6 +876,8 @@ class WorkbenchAPI:
                 raise HTTPException(409, detail="ROOM_DECISION_REQUIRED")
             notice = "通知次数依次为1、1、2。" if decision["choice"] == "partial_notice" else "通知次数依次为0、0、1。"
             options = {}
+            if self._checklists_enabled(room_id):
+                options["checklists_enabled"] = True
             if room.get("configurationVersion"):
                 options["configuration_version"] = room["configurationVersion"]
             if room.get("tickets"):

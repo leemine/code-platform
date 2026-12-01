@@ -22,9 +22,9 @@ interface PmView {
   decisionCurrent?: boolean, sourceMessageId?: string, requestedBy?: string, reportAt?: string,
   summary?: string, question?: string, plan?: z.infer<typeof Plan>
 }
-export type OpenTicket = (params: Params, scope?: {roomId: string, project: string, membership: string}) => { id: string, ticket?: { id: string } }
+export type OpenTicket = (params: Params, scope?: {roomId: string, project: string, membership: string, newOnly?: boolean, scopedWorkspace?: boolean}) => { id: string, ticket?: { id: string } }
 export interface DraftTicket {
-  title: string, text: string, execution: unknown, evidence?: unknown, expertId?: string, dependencies: number[]
+  code?: string, title: string, text: string, execution: unknown, evidence?: unknown, expertId?: string, dependencies: number[]
 }
 
 function parsePlan(summary: string) {
@@ -145,7 +145,7 @@ export class RoomPmPlans {
       const citation = { ...facts?.citation, pmTicketId: view.ticketId, pmVersion: version, code: item.code }
       const evidence = { citation, content: JSON.stringify({ sourceTicketId: view.ticketId, version, decision: room.decision,
         workItem: item, facts: facts?.content }) }
-      return { title: `${item.code} · ${item.title}`, text, execution, expertId: execution.expert.id, evidence,
+      return { code:item.code, title: `${item.code} · ${item.title}`, text, execution, expertId: execution.expert.id, evidence,
         dependencies: item.dependsOn.map(code => items.findIndex(prerequisite => prerequisite.code === code)) }
     })
     this.store.put('workbench-room-pm-adopted', room.id, { ...view, adoptedAt: new Date().toISOString(),
