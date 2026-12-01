@@ -219,3 +219,18 @@ python -m gateway.auth.reset_test_password --account-auth-file /private/accounts
 ```
 
 The receipt identifies the account and the number of revoked, unexpired sessions. Each successful reset records the subject, timestamp and count in the authority database. Remove the account from the recovery list after use. Gateways reject subsequent authenticated requests using the old sessions. Already-issued instance assertions expire within their ordinary lifetime. Older authority processes must be stopped and drained during an offline reset because their login path does not pin the password revision at issuance.
+
+### Rotate one reclaimed account Worker
+
+Record the account ID, environment ID, current epoch, workspace and immutable source and target image digests. Check that the Worker has no running operations. Preserve any native session recovery descriptor required by the old adapter before upgrading. Reclaim the instance through the existing lifecycle and wait for physical confirmation and the DELETED ledger state. Keep new launches paused until the command finishes.
+
+Use the deployment identity with the existing private state volume and cloud configuration. The Gateway must release its environment writer lock for this offline operation. Coordinate a short Gateway maintenance window if it owns the lock.
+
+```sh
+python -m gateway.services.migrate_account_worker_image \
+  --config "$CLOUD_CONFIG" --account-id "$MEMBER_ID" --environment-id "$ENV_ID" \
+  --epoch "$RECLAIMED_EPOCH" --expected-image "$OLD_DIGEST" \
+  --target-image "$NEW_DIGEST" --request-id "$CHANGE_UUID"
+```
+
+Save the returned receipt. Repeating the same request UUID and arguments returns its recorded outcome even after a later generation starts. Resume normal dispatch and verify the next epoch, image, workspace and original native session. To roll back, reclaim and physically confirm the replacement, then repeat the command with its epoch, the digests exchanged and a fresh request UUID. Restore the saved descriptor if required by the old adapter before continuing the session. The command changes only the selected binding's image and records its receipt.
