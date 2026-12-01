@@ -78,6 +78,10 @@ class SuperAgentPlugin(ApplicationPluginExtension):
         if (not isinstance(checklists, list) or not all(isinstance(room, str) and room in trial_rooms for room in checklists)
                 or len(set(checklists)) != len(checklists)):
             raise ValueError("superagent.checklist_rooms must list unique enabled scoped trial rooms")
+        templates = self.settings.get("execution_template_rooms", [])
+        if (not isinstance(templates, list) or not all(isinstance(room, str) and room in checklists for room in templates)
+                or len(set(templates)) != len(templates)):
+            raise ValueError("superagent.execution_template_rooms must list unique enabled checklist rooms")
         recommendations = self.settings.get("checklist_recommendation_rooms", [])
         if (not isinstance(recommendations, list) or not all(isinstance(room, str) and room in checklists for room in recommendations)
                 or len(set(recommendations)) != len(recommendations)):

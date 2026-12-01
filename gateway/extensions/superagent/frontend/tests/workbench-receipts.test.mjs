@@ -310,3 +310,48 @@ test('the pilot checklist entry is independent of the private-trial and receipt 
   await waitFor(() => room.get('[data-wb="room-checklists"]'));
   assert.equal(room.get('[data-wb="dispatch-room-task"]'), null);
 });
+
+test('a template member previews before dispatch and retries an interrupted confirmation with the same command', async t => {
+  const protocol = fixture();
+  const fetch = protocol.fetch.bind(protocol);
+  const calls = [];
+  let submitted = false;
+  const definition = { title:'库存核对', inputs:['实盘'], steps:['复算'], execution:{mode:'team'}, reviewerRole:'owner' };
+  protocol.fetch = async (actor, path, options) => {
+    const route = new URL(path,origin).pathname;
+    if (route === alpha) return Response.json({ id:'alpha', actor, owner:'alice', members:[],
+      checklistsEnabled:true, executionTemplatesEnabled:true, tickets:[] });
+    if (route !== alpha + '/checklists') return fetch(actor,path,options);
+    const {action,data} = JSON.parse(options.body);
+    assert.equal(actor,'bob');
+    calls.push({action,data});
+    if (action === 'list') return Response.json({assets:[],drafts:[],candidates:[],owner:false,decider:false});
+    if (action === 'list_templates') return Response.json({templates:[{id:'version',definition}]});
+    if (action === 'preview_template') return Response.json({...definition,inputs:[{label:'实盘',value:data.values[0]}],
+      reviewer:'alice',checks:[{action:'复算',expected:'98'}],confirmation:'confirmed-preview'});
+    assert.equal(action,'confirm_template');
+    if (!submitted) { submitted = true; throw Error('connection lost'); }
+    return Response.json({id:'trigger'});
+  };
+  const ui = openWorkbench(t,protocol,'bob');
+  const button = name => ui.get('[data-action="' + name + '"]');
+  await waitFor(() => ui.get('[data-wb="room-checklists"]'));
+  ui.get('[data-wb="room-checklists"]').click();
+  await waitFor(() => button('template-fill'));
+  assert.equal(button('template-editor'),null);
+  button('template-fill').click();
+  ui.get('[name="input0"]').value = '98';
+  button('template-preview').click();
+  await waitFor(() => button('confirm_template'));
+  assert.match(ui.get('dialog').textContent,/Native Team.*alice/);
+  assert.equal(calls.some(c=>c.action==='confirm_template'),false);
+  button('confirm_template').click();
+  await waitFor(() => ui.get('dialog [role="status"]').textContent==='connection lost');
+  button('confirm_template').click();
+  await waitFor(() => button('template-fill'));
+  const attempts = calls.filter(c=>c.action==='confirm_template').map(c=>c.data);
+  assert.equal(attempts.length,2);
+  assert.deepEqual(attempts[0],attempts[1]);
+  assert.ok(attempts[0].command);
+  assert.equal(attempts[0].confirmation,'confirmed-preview');
+});

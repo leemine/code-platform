@@ -41,7 +41,7 @@ export class WorkbenchRooms {
   private readonly monthly: MonthlyRooms
 
   constructor(private readonly store: Store, private readonly reject: Failure) {
-    this.checklists = new RoomChecklists(store, reject)
+    this.checklists = new RoomChecklists(store, reject, (room, actor) => this.membership(room, actor))
     this.deliveries = new RoomDeliverables(store)
     this.pm = new RoomPmPlans(store, reject)
     this.timeline = new RoomTimeline(store)
@@ -195,6 +195,27 @@ export class WorkbenchRooms {
         const pm = this.pm.view(room)
         if (room.tickets || !pm.decisionCurrent || pm.version !== target.version ||
             !pm.plan?.items.some(item => item.code === target.code)) return this.reject('STALE_INTERACTION')
+      }
+      if (params.action === 'template_launch_context' || params.action === 'send_template') {
+        const { draft, preview, trigger } = this.checklists.templateLaunch(room, actor, membership, data.id)
+        if (trigger) return { id: trigger }
+        if (!preview) return this.reject('CONFLICT')
+        if (params.action === 'template_launch_context') return { execution: preview.execution }
+        const execution = z.object({ mode: z.enum(['single','team']), expert: z.object({ id: Id }).passthrough().optional() })
+          .passthrough().parse(params.execution)
+        const expected = preview.execution
+        if (execution.mode !== (expected.mode === 'team' ? 'team' : 'single') ||
+            execution.expert?.id !== (expected.mode === 'code' ? expected.expertId : undefined)) return this.reject('CONFLICT')
+        if (expected.mode === 'code' && expected.expertId && params.configuration_version !== room.configurationVersion)
+          return this.reject('STALE_INTERACTION')
+        const operation = key('dispatch-room-template',room.id,actor,membership,draft.id)
+        const checks = this.checklists.checks(draft)
+        const result = openTicket({ owner: actor, operation_id: operation, topic_id: operation,
+          text: preview.instructions + '\n验收清单：\n' + checks, execution,
+          evidence: { citation: { templateVersion: preview.version, checklistVersion: draft.version, draftId: draft.id }, content: checks } },
+          { roomId: room.id, project, membership, newOnly: true, scopedWorkspace: true })
+        this.checklists.recordDispatch(draft, result.id)
+        return { id: result.id }
       }
       if (params.action === 'send') {
         const id = Id.parse(data.id)

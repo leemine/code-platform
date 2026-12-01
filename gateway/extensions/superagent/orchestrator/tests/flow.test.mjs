@@ -803,6 +803,24 @@ test('same actor routes within a room and shares one independent summary without
     await move(alice,'publish');
     const version = (await checklists(bob)).assets[0].id;
     assert.equal((await checklists(bob)).assets[0].recommended,true);
+    const definition = {title:'重复事件核对',checklistVersion:version,inputs:['事件列表'],steps:['按事件号去重'],
+      execution:{mode:'code'},reviewerRole:'owner'};
+    const createTemplate = {command:randomUUID(),definition};
+    await assert.rejects(act(bob,'define_template',createTemplate),/FORBIDDEN/);
+    const template = await act(alice,'define_template',createTemplate);
+    assert.deepEqual(await act(alice,'define_template',createTemplate),template);
+    const input = {version:template.id,values:['T1、T1'],reviewer:'alice'};
+    const preview = await act(bob,'preview_template',input);
+    assert.deepEqual(preview.inputs,[{label:'事件列表',value:'T1、T1'}]);
+    assert.deepEqual(preview.checks,content.items);
+    assert.deepEqual((await act(bob,'list_templates',{})).templates.map(v=>v.id),[template.id]);
+    await assert.rejects(act(bob,'preview_template',{...input,reviewer:'bob'}),/BAD_REQUEST/);
+    await assert.rejects(act(bob,'preview_template',{...input,values:[]}));
+    const team = await act(alice,'define_template',{command:randomUUID(),definition:{...definition,title:'库存盘点',
+      execution:{mode:'team'},inputs:['账面数量','实盘数量'],steps:['核对差额']}});
+    assert.deepEqual((await act(bob,'preview_template',{...input,version:team.id,values:['100','98']})).execution,{mode:'team'});
+    assert.equal(await c('claim',{kind:'route'}),null);
+    assert.equal(await c('claim',{kind:'worker'}),null);
     const adopt = {command:randomUUID(),task:'验证支付渠道',version,selected:[0,1]};
     const draft = await act(bob,'adopt',adopt);
     assert.deepEqual(await act(bob,'adopt',adopt),draft);
@@ -824,12 +842,70 @@ test('same actor routes within a room and shares one independent summary without
     await c('report',{operation_id:work.id,report:{state:'ready',summary:'two checks exercised'}});
     await act(alice,'feedback',{command:randomUUID(),id:draft.id,results:['pass','fail'],note:'分次到账被拦住'});
     assert.equal((await checklists(bob)).drafts[0].feedback.results[1],'fail');
+    const launch = (who, draftId, execution) => c('workbench_room_checklist', {
+      ...who, action:'send_template', data:{id:draftId}, execution,
+    });
+    async function confirm(who, values, mode) {
+      const preview = await act(who,'preview_template',values);
+      const request = {...values, command:randomUUID(), confirmation:preview.confirmation};
+      await assert.rejects(act(who,'prepare_template',{...request,values:['changed']}));
+      const draft = await act(who,'prepare_template',request);
+      assert.deepEqual(await act(who,'prepare_template',request),draft);
+      assert.deepEqual(await act(who,'template_launch_context',draft),{execution:preview.execution});
+      await assert.rejects(act(who,'send',draft),/CONFLICT/);
+      await assert.rejects(launch(who,draft.id,{mode:mode === 'team' ? 'single' : 'team'}),/CONFLICT/);
+      assert.equal(await c('claim',{kind:'worker'}),null);
+      const [first,retry] = await Promise.all([launch(who,draft.id,{mode}),launch(who,draft.id,{mode})]);
+      assert.deepEqual(first,retry);
+      assert.deepEqual(await act(who,'template_launch_context',draft),first);
+      assert.equal(await c('claim',{kind:'route'}),null);
+      const work = await c('claim',{kind:'worker'});
+      assert.equal(work.execution.mode,mode);
+      assert.equal(work.workspace,'room');
+      assert.match(work.reference,/两笔流水/);
+      assert.equal(await c('claim',{kind:'worker'}),null);
+      await c('bound',{operation_id:work.id,session_id:'template-'+mode,project_dir:home,project_scope:'p'});
+      await c('report',{operation_id:work.id,report:{state:'ready',summary:'template '+mode+' completed'}});
+      return draft;
+    }
+    const singleDraft = await confirm(bob,input,'single');
+    const sign = async (who, id, version) => {
+      const run = (await checklists(who)).drafts.find(row=>row.id===id);
+      return act(who,'feedback',{command:randomUUID(),id,results:['pass','pass'],note:'verified',
+        reportVersion:version ?? run?.reviewReport?.version});
+    };
+    await assert.rejects(sign(bob,singleDraft.id),/FORBIDDEN/);
+    await assert.rejects(sign(alice,singleDraft.id,'outdated'),/STALE_INTERACTION/);
+    assert.equal((await checklists(alice)).drafts.find(row=>row.id===singleDraft.id).reviewReport.summary,'template single completed');
+    await sign(alice,singleDraft.id);
+    await c('workbench_room_members',{...alice,member:{id:'bob',role:'decider'}});
+    const reviewedTeam = await act(alice,'define_template',{command:randomUUID(),definition:{
+      ...definition,execution:{mode:'team'},reviewerRole:'decider',
+    }});
+    const teamInput = {...input,version:reviewedTeam.id,reviewer:'bob'};
+    const teamDraft = await confirm(alice,teamInput,'team');
+    await assert.rejects(sign(alice,teamDraft.id),/FORBIDDEN/);
+    assert.equal((await checklists(bob)).drafts.find(row=>row.id===teamDraft.id).canSign,true);
+    await sign(bob,teamDraft.id);
+    await assert.rejects(sign(bob,teamDraft.id),/CONFLICT/);
+
+    const pending = await act(alice,'preview_template',teamInput);
+    const pendingDraft = await act(alice,'prepare_template',{...teamInput,command:randomUUID(),confirmation:pending.confirmation});
+    assert.deepEqual(await fingerprint(),before);
+    await c('workbench_room_members',{...alice,member:{id:'bob'}});
+    await c('workbench_room_members',{...alice,member:{id:'bob',role:'decider'}});
+    await assert.rejects(launch(alice,pendingDraft.id,{mode:'team'}),/STALE_INTERACTION/);
+    assert.equal((await checklists(bob)).drafts.find(row=>row.id===teamDraft.id).canSign,false);
+    const another = await act(alice,'preview_template',input);
+    const disabledDraft = await act(alice,'prepare_template',{...input,command:randomUUID(),confirmation:another.confirmation});
     await move(alice,'disable');
     assert.equal((await checklists(bob)).assets.length,0);
+    assert.deepEqual((await act(bob,'list_templates',{})).templates,[]);
+    await assert.rejects(act(bob,'preview_template',input),/STALE_INTERACTION/);
     await assert.rejects(act(bob,'adopt',{...adopt,command:randomUUID()}),/NOT_FOUND/);
 
     await assert.rejects(c('workbench_room_resolve',{...alice,receipt_id:result.receipt.id}),/NOT_FOUND/);
-    assert.deepEqual(await fingerprint(),before);
+    await assert.rejects(launch(alice,disabledDraft.id,{mode:'single'}),/STALE_INTERACTION/);
     assert.equal(await c('claim',{kind:'worker'}),null);
   } finally {
     await side.close();
