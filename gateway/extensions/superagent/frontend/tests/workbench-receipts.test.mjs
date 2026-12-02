@@ -392,3 +392,52 @@ test('named preview and historical reports resolve separate versioned identities
   assert.match(ui.get('dialog').textContent,/执行专家：本群<复核>/);
   assert.equal(ui.get('dialog').innerHTML.includes('<复核>'),false);
 });
+
+test('the room owner defines staged assignees, prior steps and a human approval gate', async t => {
+  const protocol = fixture();
+  const fetch = protocol.fetch.bind(protocol);
+  let saved;
+  protocol.fetch = async (actor, path, options) => {
+    const route = new URL(path,origin).pathname;
+    if (route === alpha) return Response.json({id:'alpha',actor,owner:'alice',members:[],tickets:[],
+      checklistsEnabled:true,executionTemplatesEnabled:true,nativeTeamEnabled:true});
+    if (route !== alpha + '/checklists') return fetch(actor,path,options);
+    const {action,data} = JSON.parse(options.body);
+    if (action === 'list_templates') return Response.json({templates:[]});
+    if (action === 'list') return Response.json({assets:[{id:'source',content:{title:'库存',items:[]}}],
+      drafts:[],candidates:[],owner:true,decider:true});
+    assert.equal(action,'define_template');
+    saved = data.definition;
+    return Response.json({id:'published'});
+  };
+  const ui = openWorkbench(t,protocol,'alice');
+  const button = name => ui.get('[data-action="' + name + '"]');
+  const field = name => ui.get('[name="' + name + '"]');
+  await waitFor(() => ui.get('[data-wb="room-checklists"]'));
+  ui.get('[data-wb="room-checklists"]').click();
+  await waitFor(() => button('template-editor'));
+  button('template-editor').click();
+  field('executor').value = 'staged';
+  field('executor').onchange();
+  field('templateTitle').value = '盘点';
+  field('inputs').value = '数量';
+  field('instruction1').value = '盘点';
+  field('assignee1').value = 'inventory-auditor';
+  field('review1').checked = true;
+  button('add-step').click();
+  field('instruction2').value = '复核';
+  field('assignee2').value = 'inventory-reviewer';
+  field('depends2').value = '2';
+  button('define_template').click();
+  await waitFor(() => ui.get('dialog [role="status"]').textContent.includes('前置步骤'));
+  assert.equal(saved,undefined);
+  field('depends2').value = '1';
+  button('define_template').click();
+  await waitFor(() => saved);
+  assert.deepEqual(saved.steps,[
+    {instruction:'盘点',assignee:'inventory-auditor',dependsOn:[],requiresReview:true},
+    {instruction:'复核',assignee:'inventory-reviewer',dependsOn:[1],requiresReview:false},
+  ]);
+  assert.equal(saved.reviewerRole,'owner');
+  assert.deepEqual(saved.execution,{mode:'team'});
+});

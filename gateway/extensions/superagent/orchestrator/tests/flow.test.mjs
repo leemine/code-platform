@@ -907,6 +907,63 @@ test('same actor routes within a room and shares one independent summary without
     await sign(bob,teamDraft.id);
     await assert.rejects(sign(bob,teamDraft.id),/CONFLICT/);
 
+    const steps = [
+      {instruction:'compute variance',assignee:'auditor',dependsOn:[],requiresReview:true},
+      {instruction:'verify variance',assignee:'reviewer',dependsOn:[1],requiresReview:false},
+    ];
+    const stageDefinition = {...definition,execution:{mode:'team'},steps};
+    await assert.rejects(act(alice,'define_template',{command:randomUUID(),definition:{
+      ...stageDefinition,steps:[{...steps[0],dependsOn:[2]},steps[1]]}}),/BAD_REQUEST/);
+    const staged = await act(alice,'define_template',{command:randomUUID(),definition:stageDefinition});
+    const args = {...input,version:staged.id};
+    const initial = await act(bob,'preview_template',args);
+    assert.doesNotMatch(initial.instructions,/verify variance/);
+    const run = await act(bob,'prepare_template',{...args,confirmation:initial.confirmation,command:randomUUID()});
+    await assert.rejects(launch(bob,run.id,{mode:'team'}),/FORBIDDEN/);
+    const started = await launch(bob,run.id,{mode:'team',managedTeam:true,dispatchMode:'scheduled'});
+    const worker = await c('claim',{kind:'worker'});
+    await c('bound',{operation_id:worker.id,session_id:'staged-session',project_dir:home,project_scope:'p'});
+    const stageRow = async () => (await checklists(alice)).drafts.find(row => row.id === run.id);
+    const complete = async (op,task,assignee,summary) => {
+      await c('team_task',{operation_id:op.id,task:{task_id:task,assignee,status:'completed'}});
+      await c('report',{operation_id:op.id,report:{state:'ready',summary}});
+    };
+    await complete(worker,'step-1-v1','auditor','audit receipt 153428');
+    assert.equal((await stageRow()).stage.ready,true);
+    const argsFor = async () => ({id:run.id,version:(await stageRow()).stage.version,command:randomUUID()});
+    await assert.rejects(act(bob,'stage_continue',await argsFor()),/CONFLICT/);
+    await assert.rejects(act(bob,'stage_approve',await argsFor()),/FORBIDDEN/);
+    await act(alice,'stage_approve',await argsFor());
+    async function resume() {
+      const data = await argsFor();
+      const result = await act(bob,'stage_continue',data);
+      assert.deepEqual(await act(bob,'stage_continue',data),result);
+      let next = await c('claim',{kind:'worker'});
+      if(next?.kind === 'start') {
+        await c('started_with_inputs',{operation_id:next.id});
+        next = await c('claim',{kind:'worker'});
+      }
+      assert.equal(next.kind,'deliver');
+      assert.equal(next.session_id,'staged-session');
+      assert.equal(next.ticketId,worker.ticketId);
+      await c('delivered',{operation_id:next.id});
+      return next;
+    }
+    const second = await resume();
+    assert.match(JSON.stringify(second.inputs),/audit receipt 153428/);
+    await complete(second,'step-2-v1','reviewer','review version one');
+    assert.equal((await stageRow()).stage.canFinish,true);
+    const oldVersion = (await stageRow()).reviewReport.version;
+    await act(alice,'stage_return',{...await argsFor(),reason:'explain units'});
+    await assert.rejects(sign(alice,run.id,oldVersion),/STALE_INTERACTION/);
+    const revised = await resume();
+    assert.match(JSON.stringify(revised.inputs),/explain units/);
+    await complete(revised,'step-2-v2','reviewer','review version two');
+    await assert.rejects(sign(alice,run.id,oldVersion),/STALE_INTERACTION/);
+    await sign(alice,run.id);
+    assert.equal((await stageRow()).trigger,started.id);
+    assert.equal(await c('claim',{kind:'worker'}),null);
+
     const pending = await act(alice,'preview_template',teamInput);
     const pendingDraft = await act(alice,'prepare_template',{...teamInput,command:randomUUID(),confirmation:pending.confirmation});
     assert.deepEqual(await fingerprint(),before);

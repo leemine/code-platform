@@ -206,12 +206,12 @@ function requestProjection(record: RequestRecord) {
 
 function matchesRoute(ticket: Ticket, request: RequestRecord) {
   const room = store.get<string>('workbench-ticket-room', ticket.id)
-  return !request.roomScope?.newOnly && ticket.mandate.actor.id === request.owner && room === request.roomScope?.roomId
+  return !store.get('template-staged-trigger',ticket.origin.triggerId) && !request.roomScope?.newOnly && ticket.mandate.actor.id === request.owner && room === request.roomScope?.roomId
     && ticket.ended?.by !== 'human'
     && (!request.roomScope || projectRooms.currentMembership(request.roomScope, request.owner))
 }
 
-function receive(params: Args, follow: boolean, roomScope?: RoomScope) {
+function receive(params: Args, follow: boolean, roomScope?: RoomScope, stagedFollow = false) {
   const owner = user(params.owner)
   const requestId = Identifier.parse(params.operation_id)
   const text = Text.parse(params.text)
@@ -233,6 +233,7 @@ function receive(params: Args, follow: boolean, roomScope?: RoomScope) {
     return requestProjection(prior)
   }
   const ticket = ticketId ? ownedTicket(ticketId, owner) : undefined
+  if (ticket && store.get('template-staged-trigger',ticket.origin.triggerId) && !stagedFollow) throw new Refusal('CONFLICT')
   if (ticket?.ended?.by === 'human') throw new Refusal('TICKET_STOPPED')
   if (ticket && projection(ticket).uncertain) throw new Refusal('EXECUTION_UNCERTAIN')
   if (ruling && (!ticket?.attention || ticket.attention.id !== ruling
@@ -485,7 +486,7 @@ function topics(owner: string, topicId?: string) {
     }).slice(-100)
 }
 
-function workbenchMessage(params: Args, scope?: RoomScope) {
+function workbenchMessage(params: Args, scope?: RoomScope, stagedFollow = false) {
   const owner = user(params.owner)
   const topicId = Identifier.parse(params.topic_id)
   const known = store.get<Topic>('topic', key('topic', owner, topicId))
@@ -494,7 +495,7 @@ function workbenchMessage(params: Args, scope?: RoomScope) {
     const root = store.get<RequestRecord>('request', known.triggerId)!
     const ticket = requestProjection(root).ticket
     if (!ticket) throw new Refusal('CONFLICT')
-    return receive({ ...params, ticket_id: ticket.id }, true)
+    return receive({ ...params, ticket_id: ticket.id }, true, stagedFollow ? scope : undefined, stagedFollow)
   }
   const result = receive(params, false, scope)
   if (known && known.triggerId !== result.id) throw new Refusal('CONFLICT')

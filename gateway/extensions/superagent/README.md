@@ -116,3 +116,5 @@ Open the affected ticket from its Workbench topic or room and inspect the latest
 Add the pilot room ID to `superagent.ticket_review_rooms`. The list defaults to empty and accepts only receipt-enabled rooms.
 
 Set `native_team_rooms` to a subset of `execution_template_rooms` and managed Worker model rooms to run room templates through Native Team. Each ticket operation uses the Gateway model grant. This setting leaves the main chat Team switch independent.
+
+In the room checklist picker, choose **Native Team · 分步派工** to publish an ordered team template. Each step names the native assignee, earlier steps whose accepted reports it consumes, and whether it needs the designated human reviewer. The original requester advances the same ticket after the assignee completes the current task and any required approval is recorded. Returning a report records the reason and lets the requester rerun that step in the bound team session. The final signature identifies the exact report version. A missing or mismatched native completion leaves the step pending.
