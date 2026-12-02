@@ -203,6 +203,7 @@ export class WorkbenchRooms {
         if (params.action === 'template_launch_context') return { execution: preview.execution }
         const execution = z.object({ mode: z.enum(['single','team']), expert: z.object({ id: Id }).passthrough().optional() })
           .passthrough().parse(params.execution)
+        if (draft.stageRun && execution.managedTeam !== true) return this.reject('FORBIDDEN')
         const expected = preview.execution
         if (execution.mode !== (expected.mode === 'team' ? 'team' : 'single') ||
             execution.expert?.id !== (expected.mode === 'code' ? expected.expertId : undefined)) return this.reject('CONFLICT')
@@ -217,6 +218,8 @@ export class WorkbenchRooms {
         this.checklists.recordDispatch(draft, result.id)
         return { id: result.id }
       }
+      if (['stage_approve','stage_return','stage_continue'].includes(String(params.action)))
+        return this.checklists.stepAction(room,actor,membership,String(params.action),data,openTicket)
       if (params.action === 'send') {
         const id = Id.parse(data.id)
         const operation = key('dispatch-room-checklist', room.id, actor, membership, id)

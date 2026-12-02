@@ -75,6 +75,12 @@ __def('js/workbench-checklists.js', function (exports, __req) {
               btn(row.template ? 'resume_template' : 'send','确认派发这张新工单',row.id) : '') +
             (!row.trigger && row.actor === room.actor ? btn('discard','撤销本次采用',row.id) : '') +
             (row.ticketId ? '<p>工单 ' + esc(row.ticketId) + '</p>' : '') +
+            (row.stage ? '<p>步骤 ' + esc(String(row.stage.number)) + ' · 第 ' + esc(String(row.stage.attempt)) +
+              ' 版 · 执行成员 ' + esc(row.stage.assignee) + (row.stage.actual ? ' · 实际 ' + esc(row.stage.actual) : '') + '</p>' +
+              (row.stage.history || []).map(h=>'<p>步骤 '+esc(String(h.step))+' 第 '+esc(String(h.attempt))+' 版 · '+(h.decision==='returned'?'已退回':'已通过')+' · '+esc(h.by)+(h.reason?' · '+esc(h.reason):'')+'</p>').join('') +
+              (!row.feedback && row.stage.ready && !row.stage.decision && row.canSign ?
+                (row.stage.requiresReview ? btn('stage_approve','通过本步',row.id) : '') + field('stageReason','退回理由') + btn('stage_return','退回本步',row.id) : '') +
+              (!row.feedback && row.stage.canAdvance && row.actor === room.actor ? btn('stage_continue',row.stage.decision === 'returned' ? '在原工单重做本步' : '在原工单派下一步',row.id) : '') : '') +
             (row.reviewReport ? '<h4>Worker 交付摘要</h4>' +
               __req('js/workbench-experts.js').executorLine(room, options().experts, row.reviewReport.executor) + '<p>' + esc(row.reviewReport.summary) + '</p>' : '') +
             ((row.canSign ?? state.decider) && row.ready && !row.feedback ? (row.items || []).map((i,k) => '<label>' + esc(i.action) +
@@ -94,6 +100,7 @@ __def('js/workbench-checklists.js', function (exports, __req) {
           if (action === 'back') { await refresh(); return; }
           const candidate = state?.candidates.find(c => c.id === id);
           const asset = state?.assets.find(a => a.id === id);
+          if (action === 'add-step') { templates.addStep(); return; }
           if (action === 'template-editor') { templates.editor(id); return; }
           const template = state?.templates.find(v => v.id === id);
           if (action === 'template-fill') { templates.fill(template); return; }
@@ -108,6 +115,10 @@ __def('js/workbench-checklists.js', function (exports, __req) {
           }
           let data = {};
           if (action === 'define_template') data = templates.definition(id);
+          else if (action.startsWith('stage_')) {
+            data = {id,version:state.drafts.find(row=>row.id === id).stage.version};
+            if (action === 'stage_return') data.reason = b.closest('details').querySelector('[name="stageReason"]').value.trim();
+          }
           else if (action === 'confirm_template') data = templates.confirmed();
           else if (action === 'suggest' || action === 'create' || action === 'submit') {
             const excerpt = get('excerpt');
@@ -130,7 +141,7 @@ __def('js/workbench-checklists.js', function (exports, __req) {
           } else if (action === 'feedback') {
             const panel = b.closest('details');
             const report = state.drafts.find(row => row.id === id)?.reviewReport;
-            data = {id, ...(report && {reportVersion:report.version}), note:panel.querySelector('textarea').value.trim(), results:Array.from(panel.querySelectorAll('select'),s=>s.value)};
+            data = {id, ...(report && {reportVersion:report.version}), note:panel.querySelector('[name="note"]').value.trim(), results:Array.from(panel.querySelectorAll('select'),s=>s.value)};
           } else {
             data.id = id;
             if (candidate) data.rev = candidate.rev;

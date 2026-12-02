@@ -160,7 +160,8 @@ class ReceiptAccess(BaseModel):
 class ChecklistCommand(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["list", "suggest", "create", "submit", "review", "return", "publish", "disable", "adopt", "discard", "send", "feedback",
-                    "define_template", "list_templates", "preview_template", "confirm_template", "resume_template"]
+                    "define_template", "list_templates", "preview_template", "confirm_template", "resume_template",
+                    "stage_approve", "stage_return", "stage_continue"]
     data: dict = Field(default_factory=dict)
 
 
@@ -667,6 +668,16 @@ class WorkbenchAPI:
         async def call(action, data):
             return await self.tickets._call("workbench_room_checklist", actor, room_id=room_id, action=action, data=data)
 
+        if body.action == "define_template":
+            definition = body.data.get("definition")
+            steps = definition.get("steps") if isinstance(definition, dict) else None
+            if isinstance(steps, list) and any(isinstance(step, dict) for step in steps):
+                if room_id not in self.tickets.plugin.settings.get("native_team_rooms", ()):
+                    raise HTTPException(400, detail="TEAM_DISPATCH_NOT_AVAILABLE")
+        if body.action in {"stage_approve", "stage_return", "stage_continue"}:
+            if room_id not in self.tickets.plugin.settings.get("native_team_rooms", ()):
+                raise HTTPException(404, detail="NOT_FOUND")
+
         if body.action in {"confirm_template", "resume_template"}:
             fields = await call("prepare_template", body.data) if body.action == "confirm_template" else body.data
             draft = {"id": fields.get("id")}
@@ -725,6 +736,7 @@ class WorkbenchAPI:
         result = await self.tickets._call("workbench_room", owner, room_id=room_id, include_messages=include_messages == "true")
         if self._checklists_enabled(room_id):
             result["checklistsEnabled"] = True
+            result["nativeTeamEnabled"] = room_id in self.tickets.plugin.settings.get("native_team_rooms", ())
             result["executionTemplatesEnabled"] = room_id in self.tickets.plugin.settings.get("execution_template_rooms", ())
         return result
 
